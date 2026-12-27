@@ -1,6 +1,6 @@
 # WARP roadmap
 
-Stage: 0.4.13
+Stage: 0.4.14
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -34,8 +34,8 @@ Design of repositories and nodes: [docs/NODES.md](docs/NODES.md). Also in [Ру�
 - [x] The client rejects an index older than the one it has seen or an expired one
 
 ## Repository mode
-- [ ] `warp repo init` and `warp publish` instead of an external script
-- [ ] Release notes when publishing a version (`warp publish --notes`), stored in the signed index
+- [x] `warp repo init` and `warp publish` instead of an external script
+- [x] Release notes when publishing a version (`warp publish --notes`), stored in the signed index (and shown in `warp info` / `warp upgrade`)
 - [ ] Split keys: root (offline), index and online
 
 ## Node mode
@@ -110,7 +110,7 @@ Any desktop environment (DDE first, then others) installed from a WARP repositor
 - [x] Dependency resolution on top of the signed index (0.4.10, see Desktop environments)
 - [ ] Package licenses: read before installing (from the index) and after (from the installed package), e.g. `warp license <package>`
 - [ ] Optional package components (e.g. CUDA, ROCm, Vulkan backends): one package, the client installs only the ones matching the hardware, `--with` / `--without` to choose by hand
-- [ ] What's new in a version: release notes in the signed index, shown by `warp upgrade` and `warp info` before upgrading and by `warp changelog <package>` afterwards
+- [x] What's new in a version: release notes in the signed index, shown by `warp upgrade` and `warp info` before upgrading and by `warp changelog <package>` afterwards (0.4.14: `warp publish --notes`, shown in `warp info` and `warp upgrade`; `warp changelog` still to do)
 - [ ] Working K1OS index mirror on GitVerse (checked 2026-11-10: GitVerse has no anonymous raw — the web `/raw/branch/...` path 404s and the public API requires a token even for public repos; `.warp` files themselves do download anonymously via git-lfs `<repo>.git/info/lfs/objects/<sha256>`). The GitLab mirror was checked the same day: works
 - [ ] zstd compression
 - [ ] Declarative system description (`system.yaml`)

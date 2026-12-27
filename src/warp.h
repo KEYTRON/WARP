@@ -6,7 +6,7 @@
 #include <sys/types.h>
 
 /* ── version & paths ─────────────────────────────────────────── */
-#define WARP_VERSION     "0.4.13"
+#define WARP_VERSION     "0.4.14"
 /* Where things live. Linux: /var/lib/warp and /usr/local/bin (root). macOS: a prefix owned by the
  * user, /opt/warp (like Homebrew's), so nothing is installed by root afterwards and `warp shellenv`
  * puts /opt/warp/bin on the PATH. Termux: under $PREFIX, there is no root and no /tmp there. */
@@ -196,6 +196,7 @@ typedef struct {
     int    no_build;            /* 1 = the index has no build for this platform */
     int    versioned;           /* 1 = listed as name@version (an older release), not the latest */
     char   available[160];      /* platforms that do have one (for the message) */
+    char   release_notes[1024]; /* optional release notes for this version (0.4.14) */
 } warp_pkg_entry_t;
 
 typedef struct {
@@ -441,6 +442,7 @@ int cmd_gc        (int argc, char **argv);
 int cmd_links     (int argc, char **argv);
 int cmd_upgrade   (int argc, char **argv);
 int cmd_repo      (int argc, char **argv);
+int cmd_publish   (int argc, char **argv);
 int cmd_delta     (int argc, char **argv);
 int cmd_delta_apply(int argc, char **argv);
 

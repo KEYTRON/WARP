@@ -223,6 +223,9 @@ static void parse_build(json_t *src, json_t *top, warp_pkg_entry_t *e) {
     strncpy(e->sha256,  json_str(src, "sha256", ""), WARP_SHA256_HEX-1);
     strncpy(e->url,     json_str(src, "url",    ""), WARP_MAX_URL-1);
     e->size = (size_t)json_num(src, "size", 0);
+    /* Release notes for this version (0.4.14): on the build first, then the entry. */
+    const char *notes = json_str(src, "release_notes", "");
+    if (notes && *notes) strncpy(e->release_notes, notes, sizeof(e->release_notes) - 1);
 
     json_t *deltas = json_get(src, "deltas");
     if (deltas && deltas->type == JSON_ARRAY) {
@@ -271,6 +274,8 @@ static void parse_entry(json_t *pkg, const warp_repo_t *r, warp_pkg_entry_t *e) 
     e->versioned = at != NULL;
     strncpy(e->description, json_str(pkg, "description", ""),  sizeof(e->description)-1);
     strncpy(e->repo,        r->name,                           WARP_REPO_NAME-1);
+    /* Release notes at the entry level (0.4.14); a build-level one overrides in parse_build. */
+    strncpy(e->release_notes, json_str(pkg, "release_notes", ""), sizeof(e->release_notes)-1);
     /* The description in the user's language, when the index has one (English is the default). */
     json_t *tr = json_get(pkg, "descriptions");
     if (tr && tr->type == JSON_OBJECT && strcmp(warp_ui_lang(), "en") != 0) {

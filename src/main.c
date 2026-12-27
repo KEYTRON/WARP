@@ -48,8 +48,11 @@ static void print_help(void) {
         "    links      [pkg]       Files the active versions linked into the system\n"
         "    info       <pkg>       Show package details\n"
         "    update                 Refresh package indexes\n"
-        "    repo       list|add|remove|enable|disable   Manage repositories\n"
+        "    repo       list|add|remove|enable|disable|init   Manage repositories\n"
         "      add <name> <url> --pubkey <hex> [--mirror <url>]...\n"
+        "      init <dir> [--name <n>] [--key <priv>] [--url <base>] [--expires-days <N>]\n"
+        "    publish    <archive.warp> --repo <dir> [--key <priv>] [--url-base <url>]\n"
+        "               [--notes <text>|--notes-file <path>] [--expires-days <N>]\n"
         "    keygen     [priv pub]  Generate Ed25519 signing keypair\n"
         "    sign       <file>      Sign a file, writing <file>.sig\n"
         "    verify     <file> --pubkey <hex>   Check <file>.sig (Ed25519)\n"
@@ -96,6 +99,7 @@ static const cmd_t commands[] = {
     { "install",  cmd_install  },
     { "upgrade",  cmd_upgrade  },
     { "repo",     cmd_repo     },
+    { "publish",  cmd_publish  },
     { "delta",    cmd_delta    },
     { "delta-apply", cmd_delta_apply },
     { "remove",   cmd_remove   },

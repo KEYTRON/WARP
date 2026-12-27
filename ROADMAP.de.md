@@ -1,6 +1,6 @@
 # WARP-Roadmap
 
-Stand: 0.4.13
+Stand: 0.4.14
 
 Auch auf [English](ROADMAP.md) und [Русский](ROADMAP.ru.md).
 
@@ -36,8 +36,8 @@ Entwurf für Repositorys und Knoten: [docs/NODES.de.md](docs/NODES.de.md).
 - [x] Der Client lehnt einen Index ab, der älter ist als der bereits gesehene, oder einen abgelaufenen
 
 ## Repository-Modus
-- [ ] `warp repo init` und `warp publish` statt eines externen Skripts
-- [ ] Release-Hinweise beim Veröffentlichen einer Version (`warp publish --notes`), im signierten Index gespeichert
+- [x] `warp repo init` und `warp publish` statt eines externen Skripts
+- [x] Release-Hinweise beim Veröffentlichen einer Version (`warp publish --notes`), im signierten Index gespeichert (und angezeigt in `warp info` / `warp upgrade`)
 - [ ] Getrennte Schlüssel: Root (offline), Index und Online
 
 ## Knoten-Modus
@@ -112,7 +112,7 @@ Jede Desktop-Umgebung (zuerst DDE, dann weitere) aus einem WARP-Repository insta
 - [x] Abhängigkeitsauflösung auf dem signierten Index (0.4.10, siehe Desktop-Umgebungen)
 - [ ] Paketlizenzen: vor dem Installieren (aus dem Index) und danach (aus dem installierten Paket) lesen, z. B. `warp license <Paket>`
 - [ ] Optionale Paketkomponenten (z. B. CUDA-, ROCm-, Vulkan-Backends): ein Paket, der Client installiert nur die zur Hardware passenden, `--with` / `--without` zur Wahl von Hand
-- [ ] Was ist neu in einer Version: Release-Hinweise im signierten Index, angezeigt von `warp upgrade` und `warp info` vor dem Aktualisieren und von `warp changelog <Paket>` danach
+- [x] Was ist neu in einer Version: Release-Hinweise im signierten Index, angezeigt von `warp upgrade` und `warp info` vor dem Aktualisieren und von `warp changelog <Paket>` danach (0.4.14: `warp publish --notes`, Anzeige in `warp info` und `warp upgrade`; `warp changelog` steht noch aus)
 - [ ] Funktionierende K1OS-Index-Spiegel auf GitLab und GitVerse
 - [ ] zstd-Kompression
 - [ ] Deklarative Systembeschreibung (`system.yaml`)

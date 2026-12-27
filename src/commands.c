@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <stdarg.h>
 #include "warp.h"
 
 /* ── shared install machinery ────────────────────────────────── */
@@ -488,6 +489,9 @@ int cmd_upgrade(int argc, char **argv) {
             }
             if (deps_blockers(cur.name, entry.version, NULL, NULL) > 0) { state[i] = 2; continue; }
             printf("  %-20s %s -> %s\n", list[i].name, list[i].version, entry.version);
+            if (entry.release_notes[0]) {
+                printf("    " WARP_BOLD "Release notes:" WARP_RESET " %s\n", entry.release_notes);
+            }
             int rc = install_entry(&idx, &entry, &cur);
             if (rc == WARP_ERR_EXIST) { state[i] = 2; continue; }
             if (rc == WARP_OK) upgraded++; else failed++;
@@ -518,11 +522,12 @@ int cmd_upgrade(int argc, char **argv) {
     return failed ? 1 : 0;
 }
 
-/* ── warp repo list|add|remove|enable|disable ────────────────── */
+/* ── warp repo list|add|remove|enable|disable|init ───────────── */
 static void repo_usage(void) {
     warp_err("Usage: warp repo list");
     warp_err("       warp repo add <name> <url> --pubkey <hex64> [--mirror <url>]...");
     warp_err("       warp repo remove|enable|disable <name>");
+    warp_err("       warp repo init <dir> [--name <n>] [--key <priv>] [--url <base>] [--expires-days <N>]");
 }
 
 static int repo_name_ok(const char *n) {
@@ -532,11 +537,16 @@ static int repo_name_ok(const char *n) {
     return 1;
 }
 
+static int cmd_repo_init(int argc, char **argv);
+
 int cmd_repo(int argc, char **argv) {
     if (argc < 1) { repo_usage(); return 1; }
     warp_repo_t repos[WARP_MAX_REPOS];
     int count = 0;
     repos_load(repos, &count);
+
+    if (strcmp(argv[0], "init") == 0)
+        return cmd_repo_init(argc - 1, argv + 1);
 
     if (strcmp(argv[0], "list") == 0 || strcmp(argv[0], "ls") == 0) {
         printf("\n  " WARP_BOLD "%-12s %-8s %s" WARP_RESET "\n\n", "Repository", "State", "Mirrors / key");
@@ -777,6 +787,10 @@ int cmd_info(int argc, char **argv) {
                 printf("  Size:       %.1f KB\n", (double)entry.size / 1024.0);
                 printf("  SHA256:     %.16s...\n", entry.sha256);
                 printf("  URL:        %s\n\n", entry.url);
+            }
+            if (entry.release_notes[0]) {
+                printf("  " WARP_BOLD "Release notes:" WARP_RESET "\n");
+                printf("  %s\n\n", entry.release_notes);
             }
         } else if (!installed) {
             warp_err("Package not found: %s", name);
@@ -1278,5 +1292,660 @@ int cmd_pack(int argc, char **argv) {
     printf("    \"url\": \"https://github.com/KEYTRON/K1OS/releases/download/packages/%s\"\n", out_name);
     printf("  }\n\n");
 
+    return 0;
+}
+
+/* ════════════════════════════════════════════════════════════════
+ * 0.4.14: built-in repository publishing — `warp repo init` and
+ * `warp publish`. Everything happens in C: keygen, repo.conf, the
+ * signed index.json with a monotonic index_version and expiry, and
+ * optional per-version release notes that the client shows.
+ * ════════════════════════════════════════════════════════════════ */
+
+/* ── JSON helpers for writing index.json ─────────────────────── */
+
+/* Escape a string for JSON output (handles ", \, and control chars). */
+static void json_escape_to(const char *in, char *out, size_t cap) {
+    size_t j = 0;
+    for (const char *p = in; *p && j + 7 < cap; p++) {
+        switch (*p) {
+            case '"':  out[j++] = '\\'; out[j++] = '"';  break;
+            case '\\': out[j++] = '\\'; out[j++] = '\\'; break;
+            case '\n': out[j++] = '\\'; out[j++] = 'n';  break;
+            case '\r': out[j++] = '\\'; out[j++] = 'r';  break;
+            case '\t': out[j++] = '\\'; out[j++] = 't';  break;
+            default:
+                if ((unsigned char)*p < 0x20) {
+                    j += (size_t)snprintf(out + j, cap - j, "\\u%04x", (unsigned char)*p);
+                } else {
+                    out[j++] = *p;
+                }
+        }
+    }
+    out[j] = '\0';
+}
+
+/* Growable string buffer for building JSON output. */
+typedef struct { char *data; size_t len, cap; } strbuf_t;
+
+static void sb_init(strbuf_t *sb) {
+    sb->cap = 4096;
+    sb->data = malloc(sb->cap);
+    sb->len = 0;
+    if (sb->data) sb->data[0] = '\0';
+}
+
+static void sb_puts(strbuf_t *sb, const char *s) {
+    size_t n = strlen(s);
+    if (sb->len + n + 1 > sb->cap) {
+        sb->cap = (sb->len + n + 1) * 2;
+        sb->data = realloc(sb->data, sb->cap);
+    }
+    memcpy(sb->data + sb->len, s, n + 1);
+    sb->len += n;
+}
+
+static void sb_printf(strbuf_t *sb, const char *fmt, ...) {
+    char tmp[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tmp, sizeof(tmp), fmt, ap);
+    va_end(ap);
+    sb_puts(sb, tmp);
+}
+
+static void sb_free(strbuf_t *sb) {
+    free(sb->data);
+    sb->data = NULL;
+    sb->len = sb->cap = 0;
+}
+
+/* Serialize a parsed json_t node back to JSON text (round-trip for
+ * packages we are not touching in `warp publish`). */
+static void json_serialize_to(json_t *node, strbuf_t *sb, int indent) {
+    if (!node) { sb_puts(sb, "null"); return; }
+    char pad[64] = "";
+    for (int i = 0; i < indent && i < 60; i++) pad[i] = ' ';
+    pad[indent > 60 ? 60 : indent] = '\0';
+    char pad2[64] = "";
+    for (int i = 0; i < indent + 2 && i < 60; i++) pad2[i] = ' ';
+    pad2[indent + 2 > 60 ? 60 : indent + 2] = '\0';
+
+    switch (node->type) {
+        case JSON_NULL:
+            sb_puts(sb, "null");
+            break;
+        case JSON_BOOL:
+            sb_puts(sb, node->v.b ? "true" : "false");
+            break;
+        case JSON_NUMBER:
+            if (node->v.n == (double)(long long)node->v.n)
+                sb_printf(sb, "%lld", (long long)node->v.n);
+            else
+                sb_printf(sb, "%g", node->v.n);
+            break;
+        case JSON_STRING: {
+            char esc[4096];
+            json_escape_to(node->v.s ? node->v.s : "", esc, sizeof(esc));
+            sb_printf(sb, "\"%s\"", esc);
+            break;
+        }
+        case JSON_ARRAY:
+            if (node->v.arr.count == 0) { sb_puts(sb, "[]"); break; }
+            sb_puts(sb, "[");
+            for (int i = 0; i < node->v.arr.count; i++) {
+                if (i > 0) sb_puts(sb, ",");
+                sb_printf(sb, "\n%s", pad2);
+                json_serialize_to(node->v.arr.items[i], sb, indent + 2);
+            }
+            sb_printf(sb, "\n%s]", pad);
+            break;
+        case JSON_OBJECT:
+            if (node->v.arr.count == 0) { sb_puts(sb, "{}"); break; }
+            sb_puts(sb, "{");
+            for (int i = 0; i < node->v.arr.count; i++) {
+                json_t *item = node->v.arr.items[i];
+                if (i > 0) sb_puts(sb, ",");
+                sb_printf(sb, "\n%s\"%s\": ", pad2, item->key ? item->key : "");
+                json_serialize_to(item, sb, indent + 2);
+            }
+            sb_printf(sb, "\n%s}", pad);
+            break;
+    }
+}
+
+/* ── repo.conf: simple key=value file ────────────────────────── */
+
+#define REPO_CONF_MAX_LINE 512
+
+typedef struct {
+    char name[WARP_REPO_NAME];
+    char pubkey[65];            /* 64 hex + NUL */
+    char key[512];              /* path to private key */
+    char url[WARP_MAX_URL];     /* base URL for packages */
+    int  expires_days;
+} repo_conf_t;
+
+static void repo_conf_defaults(repo_conf_t *c) {
+    memset(c, 0, sizeof(*c));
+    c->expires_days = 90;
+}
+
+/* Read <dir>/repo.conf into `c`. Returns WARP_OK if the file exists. */
+static int repo_conf_load(const char *dir, repo_conf_t *c) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/repo.conf", dir);
+    size_t len = 0;
+    char *text = read_file(path, &len);
+    if (!text) return WARP_ERR_NOENT;
+    repo_conf_defaults(c);
+    char *save = NULL;
+    for (char *line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        const char *key = line, *val = eq + 1;
+        if      (strcmp(key, "name") == 0)         snprintf(c->name, sizeof(c->name), "%s", val);
+        else if (strcmp(key, "pubkey") == 0)       snprintf(c->pubkey, sizeof(c->pubkey), "%s", val);
+        else if (strcmp(key, "key") == 0)          snprintf(c->key, sizeof(c->key), "%s", val);
+        else if (strcmp(key, "url") == 0)          snprintf(c->url, sizeof(c->url), "%s", val);
+        else if (strcmp(key, "expires_days") == 0) c->expires_days = atoi(val);
+    }
+    free(text);
+    return WARP_OK;
+}
+
+/* ── warp repo init <dir> [options] ──────────────────────────── */
+
+static int cmd_repo_init(int argc, char **argv) {
+    if (argc < 1) {
+        warp_err("Usage: warp repo init <dir> [--name <n>] [--key <priv>] [--url <base>] [--expires-days <N>]");
+        return 1;
+    }
+    const char *dir = argv[0];
+    const char *name = NULL, *key_path = NULL, *url = NULL;
+    int expires_days = 90;
+
+    for (int i = 1; i < argc; i++) {
+        if      (strcmp(argv[i], "--name") == 0 && i + 1 < argc)         name = argv[++i];
+        else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc)          key_path = argv[++i];
+        else if (strcmp(argv[i], "--url") == 0 && i + 1 < argc)          url = argv[++i];
+        else if (strcmp(argv[i], "--expires-days") == 0 && i + 1 < argc) expires_days = atoi(argv[++i]);
+        else { warp_err("Unknown option: %s", argv[i]); return 1; }
+    }
+    if (expires_days <= 0) expires_days = 90;
+
+    /* Default name: basename of the directory, or "custom". */
+    char defname[WARP_REPO_NAME] = "custom";
+    if (!name) {
+        const char *base = strrchr(dir, '/');
+        base = base ? base + 1 : dir;
+        if (*base && strlen(base) < sizeof(defname)) {
+            snprintf(defname, sizeof(defname), "%s", base);
+            /* strip a trailing slash leftover */
+            size_t dl = strlen(defname);
+            while (dl > 0 && defname[dl-1] == '/') defname[--dl] = '\0';
+        }
+        if (!defname[0]) snprintf(defname, sizeof(defname), "custom");
+        name = defname;
+    }
+    if (!repo_name_ok(name)) { warp_err("Repository name must be [a-z0-9_-]"); return 1; }
+
+    /* Create the directory layout. */
+    char packages_dir[600], deltas_dir[600], keys_dir[600], conf_path[600];
+    char index_path[600], sig_path[600];
+    snprintf(packages_dir, sizeof(packages_dir), "%s/packages", dir);
+    snprintf(deltas_dir,   sizeof(deltas_dir),   "%s/deltas",   dir);
+    snprintf(keys_dir,     sizeof(keys_dir),     "%s/keys",     dir);
+    snprintf(conf_path,    sizeof(conf_path),    "%s/repo.conf", dir);
+    snprintf(index_path,   sizeof(index_path),   "%s/index.json", dir);
+    snprintf(sig_path,     sizeof(sig_path),     "%s/index.json.sig", dir);
+
+    if (mkdirs(packages_dir, 0755) != WARP_OK) { warp_err("Cannot create %s", packages_dir); return 1; }
+    if (mkdirs(deltas_dir,   0755) != WARP_OK) { warp_err("Cannot create %s", deltas_dir);   return 1; }
+
+    /* Keys: use --key, or generate a fresh pair at <dir>/keys/repo.key. */
+    char priv_path[1200], pub_path[1200];
+    uint8_t pub[32];
+    char pub_hex[65];
+
+    if (key_path) {
+        snprintf(priv_path, sizeof(priv_path), "%s", key_path);
+        if (warp_pubkey_of(priv_path, pub) != WARP_OK) {
+            warp_err("Cannot read a 32-byte hex private key from %s", priv_path);
+            return 1;
+        }
+        snprintf(pub_path, sizeof(pub_path), "%s", "");
+    } else {
+        if (mkdirs(keys_dir, 0755) != WARP_OK) { warp_err("Cannot create %s", keys_dir); return 1; }
+        snprintf(priv_path, sizeof(priv_path), "%s/repo.key", keys_dir);
+        snprintf(pub_path,  sizeof(pub_path),  "%s/repo.pub", keys_dir);
+        if (path_exists(priv_path)) {
+            warp_err("%s already exists — refusing to overwrite keys", priv_path);
+            return 1;
+        }
+        /* warp_keygen prints a C array; suppress it, we print our own summary. */
+        FILE *devnull = fopen("/dev/null", "w");
+        FILE *old_stdout = stdout;
+        if (devnull) stdout = devnull;
+        int krc = warp_keygen(priv_path, pub_path);
+        if (devnull) { stdout = old_stdout; fclose(devnull); }
+        if (krc != WARP_OK) { warp_err("Key generation failed"); return 1; }
+        if (warp_pubkey_of(priv_path, pub) != WARP_OK) { warp_err("Cannot derive public key"); return 1; }
+    }
+    for (int i = 0; i < 32; i++) sprintf(pub_hex + 2 * i, "%02x", pub[i]);
+    pub_hex[64] = '\0';
+
+    /* repo.conf */
+    FILE *conf = fopen(conf_path, "w");
+    if (!conf) { warp_err("Cannot write %s", conf_path); return 1; }
+    fprintf(conf, "name=%s\n", name);
+    fprintf(conf, "pubkey=%s\n", pub_hex);
+    fprintf(conf, "key=%s\n", priv_path);
+    if (url && *url) fprintf(conf, "url=%s\n", url);
+    fprintf(conf, "expires_days=%d\n", expires_days);
+    fclose(conf);
+
+    /* Initial signed index.json: schema fields the client reads. */
+    time_t now = time(NULL);
+    long long expires = (long long)now + (long long)expires_days * 86400;
+    char date_buf[32];
+    struct tm *tm_utc = gmtime(&now);
+    strftime(date_buf, sizeof(date_buf), "%Y-%m-%d", tm_utc);
+
+    strbuf_t sb; sb_init(&sb);
+    sb_puts(&sb, "{\n");
+    sb_printf(&sb, "  \"timestamp\": \"%s\",\n", date_buf);
+    sb_printf(&sb, "  \"index_version\": 1,\n");
+    sb_printf(&sb, "  \"expires\": %lld,\n", expires);
+    sb_puts(&sb, "  \"packages\": {}\n");
+    sb_puts(&sb, "}\n");
+
+    /* Write atomically: temp file + rename. */
+    char tmp_path[640];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", index_path, (int)getpid());
+    FILE *idx = fopen(tmp_path, "w");
+    if (!idx) { warp_err("Cannot write %s", tmp_path); sb_free(&sb); return 1; }
+    fwrite(sb.data, 1, sb.len, idx);
+    fclose(idx);
+    sb_free(&sb);
+    if (rename(tmp_path, index_path) != 0) {
+        warp_err("Cannot rename %s to %s", tmp_path, index_path);
+        remove(tmp_path);
+        return 1;
+    }
+
+    /* Sign the index. */
+    char sig_b64[128];
+    if (warp_sign_file(index_path, priv_path, sig_b64) != WARP_OK) {
+        warp_err("Signing failed (private key at %s?)", priv_path);
+        return 1;
+    }
+    FILE *sf = fopen(sig_path, "w");
+    if (!sf) { warp_err("Cannot write %s", sig_path); return 1; }
+    fprintf(sf, "%s\n", sig_b64);
+    fclose(sf);
+
+    /* Summary. */
+    printf("\n");
+    warp_ok("Repository initialized at %s", dir);
+    printf("  Name:       %s\n", name);
+    printf("  Public key: %s\n", pub_hex);
+    printf("  Private key: %s\n", priv_path);
+    if (url && *url) printf("  URL base:   %s\n", url);
+    printf("  Expires:    %d days\n", expires_days);
+    printf("\n");
+    printf("  Publish packages with:\n");
+    printf("    warp publish <archive.warp> --repo %s\n", dir);
+    printf("\n");
+    printf("  Clients add this repository with:\n");
+    printf("    warp repo add %s <url> --pubkey %s\n\n", name, pub_hex);
+    return 0;
+}
+
+/* ── warp publish <archive.warp> --repo <dir> [options] ──────── */
+
+/* Convert an archive tag (x86_64, android_aarch64, macos_aarch64, ...)
+ * to a platform string (linux-x86_64, android-aarch64, macos-aarch64). */
+static void tag_to_platform(const char *tag, char *out, size_t cap) {
+    static const char *oses[] = { "k1k", "android", "macos", "freebsd", "openbsd", "netbsd", "windows", NULL };
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%s", tag);
+    char libc[16] = "";
+    /* strip a libc suffix: _musl, _static */
+    char *us = strrchr(buf, '_');
+    if (us && (strcmp(us + 1, "musl") == 0 || strcmp(us + 1, "static") == 0)) {
+        snprintf(libc, sizeof(libc), "-%s", us + 1);
+        *us = '\0';
+    }
+    if (strcmp(buf, "noarch") == 0) { snprintf(out, cap, "any"); return; }
+    for (int i = 0; oses[i]; i++) {
+        size_t ol = strlen(oses[i]);
+        if (strncmp(buf, oses[i], ol) == 0 && buf[ol] == '_') {
+            snprintf(out, cap, "%s-%s%s", oses[i], buf + ol + 1, libc);
+            return;
+        }
+    }
+    snprintf(out, cap, "linux-%.30s%.10s", buf, libc);
+}
+
+/* Extract manifest.json from a .warp archive into a temp file.
+ * Returns a malloc'd string with the manifest text, or NULL. */
+static char *extract_manifest(const char *archive_path) {
+    char tmp[600];
+    snprintf(tmp, sizeof(tmp), WARP_TMP_DIR "/warp-publish-manifest-%d.json", (int)getpid());
+    char cmd[1400];
+    snprintf(cmd, sizeof(cmd), "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null", archive_path, tmp);
+    if (system(cmd) != 0) { remove(tmp); return NULL; }
+    size_t len = 0;
+    char *data = read_file(tmp, &len);
+    remove(tmp);
+    return data;
+}
+
+/* Read a config value (key or url or expires_days) from repo.conf,
+ * falling back to defaults. Helper for cmd_publish. */
+static void publish_load_conf(const char *repo_dir, repo_conf_t *conf) {
+    repo_conf_defaults(conf);
+    repo_conf_load(repo_dir, conf);
+}
+
+int cmd_publish(int argc, char **argv) {
+    if (argc < 1) {
+        warp_err("Usage: warp publish <archive.warp> --repo <dir> [--key <priv>] [--url-base <url>]");
+        warp_err("          [--notes <text>|--notes-file <path>] [--expires-days <N>]");
+        return 1;
+    }
+    const char *archive = argv[0];
+    const char *repo_dir = NULL, *key_opt = NULL, *url_base_opt = NULL;
+    const char *notes = NULL, *notes_file = NULL;
+    int expires_days_opt = -1;
+
+    for (int i = 1; i < argc; i++) {
+        if      (strcmp(argv[i], "--repo") == 0 && i + 1 < argc)          repo_dir = argv[++i];
+        else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc)           key_opt = argv[++i];
+        else if (strcmp(argv[i], "--url-base") == 0 && i + 1 < argc)      url_base_opt = argv[++i];
+        else if (strcmp(argv[i], "--notes") == 0 && i + 1 < argc)         notes = argv[++i];
+        else if (strcmp(argv[i], "--notes-file") == 0 && i + 1 < argc)    notes_file = argv[++i];
+        else if (strcmp(argv[i], "--expires-days") == 0 && i + 1 < argc)  expires_days_opt = atoi(argv[++i]);
+        else { warp_err("Unknown option: %s", argv[i]); return 1; }
+    }
+
+    if (!repo_dir) { warp_err("--repo <dir> is required"); return 1; }
+    if (!path_exists(archive)) { warp_err("Archive not found: %s", archive); return 1; }
+
+    /* The directory must be an initialized repository. */
+    char conf_path[600];
+    snprintf(conf_path, sizeof(conf_path), "%s/repo.conf", repo_dir);
+    if (!path_exists(conf_path)) {
+        warp_err("%s is not an initialized repository (no repo.conf)", repo_dir);
+        warp_err("Run: warp repo init %s", repo_dir);
+        return 1;
+    }
+
+    repo_conf_t conf;
+    publish_load_conf(repo_dir, &conf);
+
+    /* Resolve the signing key. */
+    char priv_path[1200];
+    if (key_opt) {
+        snprintf(priv_path, sizeof(priv_path), "%s", key_opt);
+    } else if (conf.key[0]) {
+        snprintf(priv_path, sizeof(priv_path), "%s", conf.key);
+    } else {
+        snprintf(priv_path, sizeof(priv_path), "%s/keys/repo.key", repo_dir);
+    }
+    if (!path_exists(priv_path)) {
+        warp_err("Private key not found: %s", priv_path);
+        return 1;
+    }
+
+    /* Resolve release notes. */
+    char notes_buf[1024] = "";
+    if (notes_file) {
+        size_t nlen = 0;
+        char *ntext = read_file(notes_file, &nlen);
+        if (!ntext) { warp_err("Cannot read notes file: %s", notes_file); return 1; }
+        /* strip trailing newlines */
+        size_t nl = strlen(ntext);
+        while (nl > 0 && (ntext[nl-1] == '\n' || ntext[nl-1] == '\r')) ntext[--nl] = '\0';
+        snprintf(notes_buf, sizeof(notes_buf), "%s", ntext);
+        free(ntext);
+        notes = notes_buf;
+    }
+
+    /* Extract and parse the manifest from the archive. */
+    char *manifest_text = extract_manifest(archive);
+    if (!manifest_text) {
+        warp_err("Cannot extract manifest.json from %s (not a valid .warp archive?)", archive);
+        return 1;
+    }
+    json_t *manifest = json_parse(manifest_text);
+    free(manifest_text);
+    if (!manifest) { warp_err("Invalid manifest.json in %s", archive); return 1; }
+
+    char pkg_name[WARP_MAX_NAME] = "", pkg_ver[WARP_MAX_NAME] = "";
+    char pkg_desc[256] = "";
+    snprintf(pkg_name, sizeof(pkg_name), "%s", json_str(manifest, "name", ""));
+    snprintf(pkg_ver,  sizeof(pkg_ver),  "%s", json_str(manifest, "version", ""));
+    snprintf(pkg_desc, sizeof(pkg_desc), "%s", json_str(manifest, "description", ""));
+
+    /* Platform: from the filename <name>-<ver>-<tag>.warp, else the
+     * manifest, else this machine's platform. */
+    char platform[48] = "";
+    const char *base = strrchr(archive, '/');
+    base = base ? base + 1 : archive;
+    char fname[512];
+    snprintf(fname, sizeof(fname), "%s", base);
+    /* strip .warp */
+    char *dot = strstr(fname, ".warp");
+    if (dot) *dot = '\0';
+    /* fname is now <name>-<ver>-<tag>; the tag is after the last '-' */
+    char *last_dash = strrchr(fname, '-');
+    if (last_dash && last_dash[1]) {
+        tag_to_platform(last_dash + 1, platform, sizeof(platform));
+    }
+    if (!platform[0]) {
+        const char *mplat = json_str(manifest, "platform", "");
+        if (mplat && *mplat) snprintf(platform, sizeof(platform), "%s", mplat);
+    }
+    if (!platform[0]) snprintf(platform, sizeof(platform), "%s", warp_platform());
+
+    if (!pkg_name[0] || !pkg_ver[0]) {
+        warp_err("manifest.json in %s has no name or version", archive);
+        json_free(manifest);
+        return 1;
+    }
+
+    /* deps from the manifest, normalised like make-index.py does. */
+    json_t *deps = json_get(manifest, "deps");
+
+    /* Compute sha256 and size of the archive. */
+    char sha256[WARP_SHA256_HEX];
+    if (warp_sha256_file(archive, sha256) != WARP_OK) {
+        warp_err("Cannot hash %s", archive);
+        json_free(manifest);
+        return 1;
+    }
+    long archive_size = file_size(archive);
+
+    /* Copy the archive into the repository. */
+    char packages_dir[600], dest_path[1200];
+    snprintf(packages_dir, sizeof(packages_dir), "%s/packages", repo_dir);
+    if (mkdirs(packages_dir, 0755) != WARP_OK) {
+        warp_err("Cannot create %s", packages_dir);
+        json_free(manifest);
+        return 1;
+    }
+    snprintf(dest_path, sizeof(dest_path), "%s/%s", packages_dir, base);
+    if (copy_file(archive, dest_path) != WARP_OK) {
+        warp_err("Cannot copy %s to %s", archive, dest_path);
+        json_free(manifest);
+        return 1;
+    }
+
+    /* Package URL: --url-base (as-is), else url= from repo.conf (the repo
+     * root; packages live under packages/), else a relative path. */
+    char pkg_url[WARP_MAX_URL * 2];
+    if (url_base_opt && *url_base_opt) {
+        snprintf(pkg_url, sizeof(pkg_url), "%.500s/%.500s", url_base_opt, base);
+    } else if (conf.url[0]) {
+        snprintf(pkg_url, sizeof(pkg_url), "%.400s/packages/%.500s", conf.url, base);
+    } else {
+        snprintf(pkg_url, sizeof(pkg_url), "packages/%.500s", base);
+    }
+
+    /* Read the existing index.json. */
+    char index_path[600], sig_path[600];
+    snprintf(index_path, sizeof(index_path), "%s/index.json", repo_dir);
+    snprintf(sig_path,   sizeof(sig_path),   "%s/index.json.sig", repo_dir);
+
+    long long prev_version = 0;
+    json_t *old_root = NULL;
+    if (path_exists(index_path)) {
+        size_t ilen = 0;
+        char *itext = read_file(index_path, &ilen);
+        if (itext) {
+            old_root = json_parse(itext);
+            free(itext);
+            if (old_root) {
+                json_t *iv = json_get(old_root, "index_version");
+                if (iv && iv->type == JSON_NUMBER) prev_version = (long long)iv->v.n;
+            }
+        }
+    }
+    long long new_version = prev_version + 1;
+    if (new_version < 1) new_version = 1;
+
+    int expires_days = expires_days_opt > 0 ? expires_days_opt
+                     : conf.expires_days > 0 ? conf.expires_days : 90;
+    time_t now = time(NULL);
+    long long expires = (long long)now + (long long)expires_days * 86400;
+    char date_buf[32];
+    struct tm *tm_utc = gmtime(&now);
+    strftime(date_buf, sizeof(date_buf), "%Y-%m-%d", tm_utc);
+
+    /* Build the new index.json. */
+    strbuf_t sb; sb_init(&sb);
+    sb_puts(&sb, "{\n");
+    sb_printf(&sb, "  \"timestamp\": \"%s\",\n", date_buf);
+    sb_printf(&sb, "  \"index_version\": %lld,\n", new_version);
+    sb_printf(&sb, "  \"expires\": %lld,\n", expires);
+    sb_puts(&sb, "  \"packages\": {");
+
+    /* Iterate existing packages, replacing/adding ours. */
+    json_t *old_pkgs = old_root ? json_get(old_root, "packages") : NULL;
+    int first = 1;
+    int wrote_ours = 0;
+
+    if (old_pkgs && old_pkgs->type == JSON_OBJECT) {
+        for (int i = 0; i < old_pkgs->v.arr.count; i++) {
+            json_t *pkg = old_pkgs->v.arr.items[i];
+            if (!pkg || !pkg->key) continue;
+            if (strcmp(pkg->key, pkg_name) == 0) continue;  /* replaced below */
+            if (!first) sb_puts(&sb, ",");
+            sb_printf(&sb, "\n    \"%s\": ", pkg->key);
+            json_serialize_to(pkg, &sb, 4);
+            first = 0;
+        }
+    }
+
+    /* Now write our package entry. */
+    if (!first) sb_puts(&sb, ",");
+    sb_printf(&sb, "\n    \"%s\": {\n", pkg_name);
+    sb_printf(&sb, "      \"version\": \"%s\",\n", pkg_ver);
+    if (pkg_desc[0]) {
+        char esc[512];
+        json_escape_to(pkg_desc, esc, sizeof(esc));
+        sb_printf(&sb, "      \"description\": \"%s\",\n", esc);
+    }
+    if (notes && *notes) {
+        char esc[2048];
+        json_escape_to(notes, esc, sizeof(esc));
+        sb_printf(&sb, "      \"release_notes\": \"%s\",\n", esc);
+    }
+    /* deps from the manifest */
+    if (deps && deps->type == JSON_ARRAY && deps->v.arr.count > 0) {
+        sb_puts(&sb, "      \"deps\": [");
+        for (int d = 0; d < deps->v.arr.count; d++) {
+            json_t *dep = deps->v.arr.items[d];
+            if (d > 0) sb_puts(&sb, ", ");
+            if (dep->type == JSON_STRING) {
+                char esc[256];
+                json_escape_to(dep->v.s, esc, sizeof(esc));
+                sb_printf(&sb, "\"%s\"", esc);
+            } else if (dep->type == JSON_OBJECT) {
+                json_serialize_to(dep, &sb, 6);
+            }
+        }
+        sb_puts(&sb, "],\n");
+    }
+    /* Top-level fields mirror the primary build for older clients. */
+    sb_printf(&sb, "      \"sha256\": \"%s\",\n", sha256);
+    sb_printf(&sb, "      \"size\": %ld,\n", archive_size);
+    {
+        char esc[WARP_MAX_URL * 2 + 8];
+        json_escape_to(pkg_url, esc, sizeof(esc));
+        sb_printf(&sb, "      \"url\": \"%s\",\n", esc);
+    }
+    /* builds map keyed by platform */
+    sb_printf(&sb, "      \"builds\": {\n");
+    sb_printf(&sb, "        \"%s\": {\n", platform);
+    sb_printf(&sb, "          \"version\": \"%s\",\n", pkg_ver);
+    sb_printf(&sb, "          \"sha256\": \"%s\",\n", sha256);
+    sb_printf(&sb, "          \"size\": %ld,\n", archive_size);
+    {
+        char esc[WARP_MAX_URL * 2 + 8];
+        json_escape_to(pkg_url, esc, sizeof(esc));
+        sb_printf(&sb, "          \"url\": \"%s\"\n", esc);
+    }
+    sb_puts(&sb, "        }\n");
+    sb_puts(&sb, "      }\n");
+    sb_puts(&sb, "    }\n");
+    wrote_ours = 1;
+    (void)wrote_ours;
+
+    sb_puts(&sb, "  }\n");
+    sb_puts(&sb, "}\n");
+
+    if (old_root) json_free(old_root);
+    json_free(manifest);
+
+    /* Write atomically. */
+    char tmp_path[640];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", index_path, (int)getpid());
+    FILE *idx = fopen(tmp_path, "w");
+    if (!idx) { warp_err("Cannot write %s", tmp_path); sb_free(&sb); return 1; }
+    fwrite(sb.data, 1, sb.len, idx);
+    fclose(idx);
+    sb_free(&sb);
+    if (rename(tmp_path, index_path) != 0) {
+        warp_err("Cannot rename %s to %s", tmp_path, index_path);
+        remove(tmp_path);
+        return 1;
+    }
+
+    /* Sign. */
+    char sig_b64[128];
+    if (warp_sign_file(index_path, priv_path, sig_b64) != WARP_OK) {
+        warp_err("Signing failed (private key at %s?)", priv_path);
+        return 1;
+    }
+    FILE *sf = fopen(sig_path, "w");
+    if (!sf) { warp_err("Cannot write %s", sig_path); return 1; }
+    fprintf(sf, "%s\n", sig_b64);
+    fclose(sf);
+
+    /* Confirmation. */
+    printf("\n");
+    warp_ok("Published %s %s [%s]", pkg_name, pkg_ver, platform);
+    printf("  SHA256:       %s\n", sha256);
+    printf("  Size:         %ld bytes\n", archive_size);
+    printf("  URL:          %s\n", pkg_url);
+    printf("  index_version: %lld -> %lld\n", prev_version, new_version);
+    printf("  Expires:      %lld (%d days)\n", expires, expires_days);
+    if (notes && *notes)
+        printf("  Release notes: attached\n");
+    printf("\n");
     return 0;
 }
