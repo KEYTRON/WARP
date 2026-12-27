@@ -118,4 +118,4 @@ Jede Desktop-Umgebung (zuerst DDE, dann weitere) aus einem WARP-Repository insta
 - [ ] Deklarative Systembeschreibung (`system.yaml`)
 - [ ] Bauen und Betrieb in Termux
 - [x] K1OS/K1K als native Zielplattform: `--root` / `--platform`, Plattform `k1k-x86_64`, Dienste nach `/SVC` mit erzeugtem `MANIFEST.TXT` (0.4.12)
-- [ ] WARP auf K1K selbst: braucht eine C-Bibliothek und libcurl auf K1K (K1K-Roadmap); bis dahin wird `/SVC` vom Host aus bereitgestellt
+- [x] WARP nativ auf K1K selbst (`user/c/warp` in KEYTRON/K1K: lädt signierte `.warp`-Archive per HTTP, prüft Ed25519 + SHA-256, entpackt per eigenständigem gzip/ustar, atomares Installieren/Upgrade/Rollback auf K1FS)
