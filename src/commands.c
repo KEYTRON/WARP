@@ -6,6 +6,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <stdarg.h>
 #include "warp.h"
@@ -1524,12 +1525,22 @@ static int cmd_repo_init(int argc, char **argv) {
             warp_err("%s already exists — refusing to overwrite keys", priv_path);
             return 1;
         }
-        /* warp_keygen prints a C array; suppress it, we print our own summary. */
-        FILE *devnull = fopen("/dev/null", "w");
-        FILE *old_stdout = stdout;
-        if (devnull) stdout = devnull;
+        /* warp_keygen prints a C array; suppress it portably (musl stdout is const). */
+        fflush(stdout);
+        int saved_fd = dup(STDOUT_FILENO);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (saved_fd >= 0 && devnull >= 0) {
+            dup2(devnull, STDOUT_FILENO);
+            close(devnull);
+        } else if (devnull >= 0) {
+            close(devnull);
+        }
         int krc = warp_keygen(priv_path, pub_path);
-        if (devnull) { stdout = old_stdout; fclose(devnull); }
+        fflush(stdout);
+        if (saved_fd >= 0) {
+            dup2(saved_fd, STDOUT_FILENO);
+            close(saved_fd);
+        }
         if (krc != WARP_OK) { warp_err("Key generation failed"); return 1; }
         if (warp_pubkey_of(priv_path, pub) != WARP_OK) { warp_err("Cannot derive public key"); return 1; }
     }
