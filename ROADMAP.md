@@ -1,6 +1,6 @@
 # WARP roadmap
 
-Stage: 0.4.12
+Stage: 0.4.13
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -30,8 +30,8 @@ Design of repositories and nodes: [docs/NODES.md](docs/NODES.md). Also in [Ру�
 - [x] CI on K1OS, Alpine, AlmaLinux, Arch, Artix, Devuan, Fedora, Ubuntu, Void and Void musl
 
 ## Rollback protection
-- [ ] A version number and an expiry date on the index
-- [ ] The client rejects an index older than the one it has seen or an expired one
+- [x] A version number and an expiry date on the index
+- [x] The client rejects an index older than the one it has seen or an expired one
 
 ## Repository mode
 - [ ] `warp repo init` and `warp publish` instead of an external script

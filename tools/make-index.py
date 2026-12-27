@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 import tarfile
+import time
 from datetime import date
 from pathlib import Path
 
@@ -92,15 +93,28 @@ def main() -> int:
     ap.add_argument("--keep-old-versions", action="store_true",
                     help="also list every older release as name@version (so `warp install name@version` and pins can use it)")
     ap.add_argument("--no-deltas", action="store_true", help="do not build <name>-<old>-to-<new>-<arch>.warpdelta files")
+    ap.add_argument("--index-version", type=int, default=None,
+                    help="monotonic index_version to sign (default: the previous index.json's + 1, at least 1)")
+    ap.add_argument("--expires-days", type=int, default=30,
+                    help="how long the index stays valid, in days from now (default 30)")
+    ap.add_argument("--expires-unix", type=int, default=None,
+                    help="absolute expiry as a Unix timestamp in UTC; overrides --expires-days")
     args = ap.parse_args()
 
     index_path = args.packages_dir / "index.json"
     old = {}
+    prev_version = 0
     if index_path.exists():
         try:
-            old = json.loads(index_path.read_text()).get("packages", {})
-        except json.JSONDecodeError:
+            previous = json.loads(index_path.read_text())
+            old = previous.get("packages", {})
+            prev_version = int(previous.get("index_version", 0) or 0)
+        except (json.JSONDecodeError, TypeError, ValueError):
             pass
+
+    # Rollback protection: both numbers are part of the signed index.json.
+    index_version = args.index_version if args.index_version is not None else max(prev_version + 1, 1)
+    expires = args.expires_unix if args.expires_unix is not None else int(time.time()) + args.expires_days * 86400
 
     # name -> platform -> [(version, archive, tag)]
     translations = {}
@@ -207,6 +221,8 @@ def main() -> int:
 
     index = {
         "timestamp": date.today().isoformat(),
+        "index_version": index_version,
+        "expires": expires,
         "signature": "",
         "peer_list_url": args.peer_list_url,
         "packages": packages,

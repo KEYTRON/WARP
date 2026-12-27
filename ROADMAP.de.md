@@ -1,6 +1,6 @@
 # WARP-Roadmap
 
-Stand: 0.4.12
+Stand: 0.4.13
 
 Auch auf [English](ROADMAP.md) und [Русский](ROADMAP.ru.md).
 
@@ -32,8 +32,8 @@ Entwurf für Repositorys und Knoten: [docs/NODES.de.md](docs/NODES.de.md).
 - [x] CI auf K1OS, Alpine, AlmaLinux, Arch, Artix, Devuan, Fedora, Ubuntu, Void und Void musl
 
 ## Schutz vor Rollback
-- [ ] Eine Versionsnummer und ein Ablaufdatum für den Index
-- [ ] Der Client lehnt einen Index ab, der älter ist als der bereits gesehene, oder einen abgelaufenen
+- [x] Eine Versionsnummer und ein Ablaufdatum für den Index
+- [x] Der Client lehnt einen Index ab, der älter ist als der bereits gesehene, oder einen abgelaufenen
 
 ## Repository-Modus
 - [ ] `warp repo init` und `warp publish` statt eines externen Skripts

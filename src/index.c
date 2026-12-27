@@ -38,6 +38,73 @@ static int write_file(const char *path, const char *data) {
     return WARP_OK;
 }
 
+/* ── rollback protection (0.4.13) ───────────────────────────────
+ * A signed index may carry two top-level numbers, both covered by the
+ * Ed25519 signature: `index_version` (monotonic per repository) and
+ * `expires` (Unix timestamp, UTC). An index older than the one already
+ * seen, or past its expiry, is refused even though it verifies. An index
+ * without these fields (every repository published before 0.4.13) is
+ * accepted as before. */
+static long long json_i64(json_t *root, const char *key) {
+    json_t *v = json_get(root, key);
+    if (!v || v->type != JSON_NUMBER) return 0;
+    return (long long)v->v.n;          /* double holds 53 bits: any Unix timestamp fits */
+}
+
+static void version_path(const warp_repo_t *r, char *out, size_t cap) {
+    char dir[512];
+    repo_cache_dir(r, dir, sizeof(dir));
+    snprintf(out, cap, "%s/index_version", dir);
+}
+
+static long long last_seen_version(const warp_repo_t *r) {
+    char path[600];
+    version_path(r, path, sizeof(path));
+    size_t len;
+    char *s = read_file(path, &len);
+    if (!s) return 0;
+    long long v = strtoll(s, NULL, 10);
+    free(s);
+    return v > 0 ? v : 0;
+}
+
+static void store_version(const warp_repo_t *r, long long v) {
+    char path[600], buf[32];
+    version_path(r, path, sizeof(path));
+    snprintf(buf, sizeof(buf), "%lld\n", v);
+    write_file(path, buf);
+}
+
+/* Is this (already signature-verified) index fresh enough to be trusted? */
+static int check_freshness(const warp_repo_t *r, const char *data, long long *version_out) {
+    if (version_out) *version_out = 0;
+    json_t *root = json_parse(data);
+    if (!root || root->type != JSON_OBJECT) { json_free(root); return WARP_OK; }  /* parse_repo reports it */
+    long long expires = json_i64(root, "expires");
+    long long version = json_i64(root, "index_version");
+    json_free(root);
+
+    if (expires > 0) {
+        time_t now = time(NULL);
+        /* Only a sane clock (2020-01-01 or later) can judge an expiry date. */
+        if (now > 1577836800 && (long long)now > expires) {
+            warp_err("[%s] index expired (expires %lld, now %lld) — refusing it",
+                     r->name, expires, (long long)now);
+            return WARP_ERR_SIG;
+        }
+    }
+    if (version > 0) {
+        long long last = last_seen_version(r);
+        if (version < last) {
+            warp_err("[%s] index rollback refused: version %lld < last seen %lld",
+                     r->name, version, last);
+            return WARP_ERR_SIG;
+        }
+    }
+    if (version_out) *version_out = version;
+    return WARP_OK;
+}
+
 /* Fetch index.json and its detached index.json.sig from the same mirror
  * and verify the pair in memory before anything touches the cache. A
  * mirror that is stale, unsigned or tampered is skipped for the next
@@ -71,6 +138,16 @@ static int fetch_and_cache(const warp_repo_t *r) {
             continue;
         }
 
+        /* Signature is good; freshness is the next gate: an expired index or one
+         * older than the last seen version never reaches the cache. */
+        long long version = 0;
+        if (check_freshness(r, data, &version) != WARP_OK) {
+            free(data);
+            free(sig);
+            saw_unverified = 1;
+            continue;
+        }
+
         char dir[512], idx_path[600], sig_path[600];
         repo_cache_dir(r, dir, sizeof(dir));
         cache_paths(r, idx_path, sizeof(idx_path), sig_path, sizeof(sig_path));
@@ -91,6 +168,7 @@ static int fetch_and_cache(const warp_repo_t *r) {
             warp_err("Failed to write %s (Permission denied?). Run with sudo!", idx_path);
             return WARP_ERR_IO;
         }
+        if (version > 0) store_version(r, version);
         return WARP_OK;
     }
 
@@ -256,6 +334,13 @@ static int parse_repo(warp_repo_t *r, warp_index_t *idx) {
         return WARP_ERR_SIG;
     }
     free(sig);
+
+    /* The cached index is re-checked as well: an index that expired while it
+     * sat in the cache, or one older than the last version seen, is refused. */
+    if (check_freshness(r, data, NULL) != WARP_OK) {
+        free(data);
+        return WARP_ERR_SIG;
+    }
 
     json_t *root = json_parse(data);
     free(data);
