@@ -10,3 +10,4 @@ src/*.o
 /tmp
 /.cache
 src/vendor/*.o
+__pycache__/
