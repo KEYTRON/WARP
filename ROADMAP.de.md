@@ -112,7 +112,7 @@ Jede Desktop-Umgebung (zuerst DDE, dann weitere) aus einem WARP-Repository insta
 - [x] Abhängigkeitsauflösung auf dem signierten Index (0.4.10, siehe Desktop-Umgebungen)
 - [x] Paketlizenzen: vor dem Installieren (aus dem Index) und danach (aus dem installierten Paket) lesen: `warp license <Paket>[@Version]` zeigt, was der Index angibt, und nach der Installation den vollständigen Text aus `share/doc/<Name>/LICENSE`; `warp info` druckt die Zeile. Das Feld stammt aus dem Manifest des Pakets (`warp publish` und `make-index.py`)
 - [x] `warp changelog <Paket>[@Version]`: die Release-Notizen aller im Index aufgeführten Versionen, neueste zuerst, mit Markierung der installierten und der neuesten
-- [ ] Optionale Paketkomponenten (z. B. CUDA-, ROCm-, Vulkan-Backends): ein Paket, der Client installiert nur die zur Hardware passenden, `--with` / `--without` zur Wahl von Hand
+- [x] Optionale Paketkomponenten: `"components"` im Manifest (Name, Pfadpräfixe, Vorgabe), `warp install --with/--without <Teil>`, die Wahl bleibt bei der gespeicherten Version und wird von `warp upgrade` wiederholt, `warp info` zeigt sie
 - [x] Was ist neu in einer Version: Release-Hinweise im signierten Index, angezeigt von `warp upgrade` und `warp info` vor dem Aktualisieren und von `warp changelog <Paket>` danach (0.4.14: `warp publish --notes`, Anzeige in `warp info` und `warp upgrade`; `warp changelog` steht noch aus)
 - [ ] Funktionierende K1OS-Index-Spiegel auf GitLab und GitVerse
 - [ ] zstd-Kompression

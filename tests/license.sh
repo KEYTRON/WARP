@@ -20,6 +20,7 @@ cp -r "$ROOT/src" "$ROOT/Makefile" "$T/build/"
 rm -f "$T/build/src/"*.o "$T/build/warp"
 ( cd "$T/build" && make -s CFLAGS="-O2 -std=c11 -D_GNU_SOURCE -w -DWARP_STORE_DIR='\"$T/store\"'" >/dev/null )
 W="$T/build/warp"; [ -x "$W" ] || fail "build"
+export WARP_NO_P2P=1
 TAG="$("$W" archive-tag)"
 
 mkdir -p "$T/repo"

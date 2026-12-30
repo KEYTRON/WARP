@@ -128,6 +128,16 @@ const char *warp_ui_lang(void);        /* "ru", "de", ... from WARP_LANG/LANGUAG
 #define WARP_MAX_URL     512
 #define WARP_SHA256_HEX  65   /* 64 hex chars + NUL */
 
+#define WARP_MAX_COMPONENTS 16
+/* One optional part of a package (manifest "components"): its name, the
+ * path prefixes inside files/ it covers (space separated) and whether it is
+ * unpacked unless the user says --without. */
+typedef struct {
+    char   name[WARP_MAX_NAME];
+    char   paths[512];
+    int    def;
+} warp_component_t;
+
 typedef struct {
     char   name[WARP_MAX_NAME];
     char   version[WARP_MAX_NAME];
@@ -140,6 +150,10 @@ typedef struct {
     int    deps_count;
     char   install_bins[WARP_MAX_BINS][WARP_MAX_NAME];
     int    bins_count;
+    /* "components": optional parts of the package. Each names a few path
+     * prefixes inside files/; a part that is not wanted is never unpacked. */
+    warp_component_t components[WARP_MAX_COMPONENTS];
+    int    comp_count;
 } warp_manifest_t;
 
 /* ── repositories ────────────────────────────────────────────── */
@@ -254,6 +268,18 @@ typedef struct {
 #define WARP_NET_STATS_CACHE warp_store_at("/net-stats.json")
 
 extern char g_volunteer_dir[512];
+/* warp install --with / --without: space separated component names, for the
+ * next install_entry() of this process (cmd_install sets them). */
+extern char g_install_with[256];
+extern char g_install_without[256];
+/* warp install --with / --without: space separated component names, for the
+ * next install_entry() of this process (cmd_install sets them). */
+extern char g_install_with[256];
+extern char g_install_without[256];
+/* warp install --with / --without: space separated component names, for the
+ * next install_entry() of this process (cmd_install sets them). */
+extern char g_install_with[256];
+extern char g_install_without[256];
 
 /* ── installed package info ──────────────────────────────────── */
 typedef struct {
@@ -338,6 +364,12 @@ int  delta_apply(const char *old_path, const char *delta_path, const char *out_p
 
 /* ── store.h (inline) ────────────────────────────────────────── */
 int  store_init(void);
+int  store_add_ex(const warp_manifest_t *m, const char *warp_path, const char *sha256,
+                  const char *disabled_components);
+/* .warp-components of a stored version: the parts that were left out (" " separated). */
+int  store_components_disabled(const char *store_pkg, char *out, size_t sz);
+/* "cuda (off), docs (on)" for warp info; WARP_ERR_INVAL when the package has no components. */
+int  store_components_report(const char *store_pkg, char *out, size_t sz);
 int  store_add(const warp_manifest_t *m, const char *warp_path, const char *sha256);
 int  store_activate(const char *name, const char *hash12);
 int  store_remove(const char *name);

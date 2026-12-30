@@ -35,6 +35,7 @@ static void print_help(void) {
         "  " WARP_BOLD "Usage:" WARP_RESET " warp <command> [args]\n\n"
         "  " WARP_BOLD "Commands:" WARP_RESET "\n"
         "    install    <pkg>[@ver] Install a package (or one specific version)\n"
+        "      [--with <part>] [--without <part>]  optional components of the package\n"
         "    upgrade    [pkg...]    Upgrade installed packages (delta when available)\n"
         "    remove     <pkg> [--force]  Remove a package (refused while another needs it)\n"
         "    list                   List installed packages\n"

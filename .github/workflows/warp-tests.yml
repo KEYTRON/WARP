@@ -28,6 +28,9 @@ jobs:
       - name: License of a package
         run: sh tests/license.sh
               
+        - name: Optional components of a package
+          run: sh tests/components.sh
+              
         - name: Version watcher (unit, no network)
           run: python3 tests/test_watch_versions.py
 

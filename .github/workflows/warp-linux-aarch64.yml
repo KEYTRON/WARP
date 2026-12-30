@@ -31,6 +31,9 @@ jobs:
         run: sh tests/versions.sh
       - name: License of a package
         run: sh tests/license.sh
+              
+        - name: Optional components of a package
+          run: sh tests/components.sh
       - name: System links and dependencies
         run: sh tests/links-deps.sh
       - name: Node report

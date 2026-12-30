@@ -91,6 +91,14 @@ int store_init(void) {
 
 /* ── add package to store ────────────────────────────────────── */
 int store_add(const warp_manifest_t *m, const char *warp_path, const char *sha256) {
+    return store_add_ex(m, warp_path, sha256, "");
+}
+
+/* disabled_components: the manifest's components the user left out (" "
+ * separated). Their files are not unpacked at all and the choice is kept in
+ * .warp-components, so an upgrade can repeat it. */
+int store_add_ex(const warp_manifest_t *m, const char *warp_path, const char *sha256,
+                 const char *disabled_components) {
     char hash12[13];
     strncpy(hash12, sha256, 12);
     hash12[12] = '\0';
@@ -122,11 +130,33 @@ int store_add(const warp_manifest_t *m, const char *warp_path, const char *sha25
 
     /* Extract .warp (tar.gz) into files/ */
     warp_info("Extracting package...");
-    char cmd[2048];
+    /* tar leaves out the paths of every component that was not wanted. The
+     * paths are plain (letters, digits, . _ / + -), checked when the manifest
+     * was read, so they are safe inside the single quotes. */
+    char excludes[2048] = "";
+    if (disabled_components && *disabled_components) {
+        char names[256];
+        snprintf(names, sizeof(names), "%s", disabled_components);
+        char *save_outer = NULL;
+        for (char *tok = strtok_r(names, " ", &save_outer); tok; tok = strtok_r(NULL, " ", &save_outer)) {
+            for (int i = 0; i < m->comp_count; i++) {
+                if (strcmp(m->components[i].name, tok) != 0) continue;
+                char paths[512];
+                snprintf(paths, sizeof(paths), "%s", m->components[i].paths);
+                char *save_inner = NULL;   /* its own state: the outer walk must go on */
+                for (char *p = strtok_r(paths, " ", &save_inner); p; p = strtok_r(NULL, " ", &save_inner)) {
+                    char one[640];
+                    snprintf(one, sizeof(one), " --exclude='files/%s' --exclude='files/%s/*'", p, p);
+                    if (strlen(excludes) + strlen(one) < sizeof(excludes)) strcat(excludes, one);
+                }
+            }
+        }
+    }
+    char cmd[4096];
     snprintf(cmd, sizeof(cmd),
-             "tar -xzf %.400s -C %.300s --strip-components=1 files/ 2>/dev/null || "
+             "tar -xzf %.400s -C %.300s --strip-components=1%s files/ 2>/dev/null || "
              "tar -xzf %.400s -C %.300s 2>/dev/null",
-             warp_path, files_dir, warp_path, files_dir);
+             warp_path, files_dir, excludes, warp_path, files_dir);
     if (system(cmd) != 0) {
         warp_err("Extraction failed");
         /* cleanup */
@@ -140,6 +170,57 @@ int store_add(const warp_manifest_t *m, const char *warp_path, const char *sha25
              "tar -xzf %s -C %s manifest.json 2>/dev/null", warp_path, store_pkg);
     system(cmd);
 
+    /* What was left out, for the next upgrade and for warp info. */
+    if (m->comp_count > 0) {
+        char cpath[768];
+        snprintf(cpath, sizeof(cpath), "%s/.warp-components", store_pkg);
+        FILE *cf = fopen(cpath, "w");
+        if (cf) { fprintf(cf, "%s\n", disabled_components ? disabled_components : ""); fclose(cf); }
+    }
+
+    return WARP_OK;
+}
+
+int store_components_disabled(const char *store_pkg, char *out, size_t sz) {
+    if (sz == 0) return WARP_ERR_INVAL;
+    out[0] = '\0';
+    char path[768];
+    snprintf(path, sizeof(path), "%s/.warp-components", store_pkg);
+    FILE *f = fopen(path, "r");
+    if (!f) return WARP_ERR_INVAL;
+    if (!fgets(out, (int)sz, f)) out[0] = '\0';
+    fclose(f);
+    out[strcspn(out, "\r\n")] = '\0';
+    return WARP_OK;
+}
+
+int store_components_report(const char *store_pkg, char *out, size_t sz) {
+    if (sz == 0) return WARP_ERR_INVAL;
+    out[0] = '\0';
+    char mpath[768];
+    snprintf(mpath, sizeof(mpath), "%s/manifest.json", store_pkg);
+    size_t len = 0;
+    char *text = read_file(mpath, &len);
+    if (!text) return WARP_ERR_INVAL;
+    json_t *jm = json_parse(text);
+    free(text);
+    if (!jm) return WARP_ERR_INVAL;
+    json_t *jc = json_get(jm, "components");
+    if (!jc || jc->type != JSON_ARRAY || jc->v.arr.count == 0) { json_free(jm); return WARP_ERR_INVAL; }
+    char disabled[256] = "";
+    store_components_disabled(store_pkg, disabled, sizeof(disabled));
+    for (int i = 0; i < jc->v.arr.count && strlen(out) + 2 < sz; i++) {
+        json_t *c = jc->v.arr.items[i];
+        const char *cn = c && c->type == JSON_OBJECT ? json_str(c, "name", "") : "";
+        if (!*cn) continue;
+        int off = 0;
+        char names[256];
+        snprintf(names, sizeof(names), "%s", disabled);
+        for (char *tok = strtok(names, " "); tok; tok = strtok(NULL, " "))
+            if (strcmp(tok, cn) == 0) off = 1;
+        snprintf(out + strlen(out), sz - strlen(out), "%s%s (%s)", *out ? ", " : "", cn, off ? "off" : "on");
+    }
+    json_free(jm);
     return WARP_OK;
 }
 
@@ -296,6 +377,8 @@ static int activate_impl(const char *name, const char *hash12, int push) {
                         snprintf(bin_src, sizeof(bin_src), "%s/files/%s", store_pkg, bin);
                         snprintf(bin_dst, sizeof(bin_dst), "%s/%s", warp_bin(), bname);
 
+                        struct stat cst;
+                        if (stat(bin_src, &cst) != 0) continue;   /* left out with its component */
                         unlink(bin_dst);
                         if (symlink(bin_src, bin_dst) == 0) {
                             chmod(bin_src, 0755);
@@ -628,3 +711,6 @@ void store_free_list(warp_installed_t *list, int count) {
     (void)count;
     free(list);
 }
+
+char g_install_with[256] = "";
+char g_install_without[256] = "";

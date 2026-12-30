@@ -97,6 +97,12 @@ static int fetch_via_delta(const warp_pkg_entry_t *entry, const warp_repo_t *rep
 
 /* Extract the manifest, add the (already verified) archive to the store
  * and activate it. */
+/* Component choice across the two steps of an install: what the version being
+ * replaced left out (install_entry fills it before install_archive runs) and
+ * what install_archive left out in the end (install_entry reports it). */
+static char g_prev_disabled[256];
+static char g_last_disabled[256];
+
 static int install_archive(const warp_pkg_entry_t *entry, const char *tmp_path) {
     char manifest_tmp[600];
     snprintf(manifest_tmp, sizeof(manifest_tmp), WARP_TMP_DIR "/warp-%s-manifest.json", entry->name);
@@ -161,6 +167,36 @@ static int install_archive(const warp_pkg_entry_t *entry, const char *tmp_path) 
                         strncpy(manifest.install_bins[manifest.bins_count++], b->v.s, WARP_MAX_NAME-1);
                 }
             }
+            /* Optional components: only plain path prefixes are taken, so they
+             * can go into the tar command as they are. */
+            manifest.comp_count = 0;
+            json_t *jc = json_get(jm, "components");
+            if (jc && jc->type == JSON_ARRAY) {
+                for (int i = 0; i < jc->v.arr.count && manifest.comp_count < WARP_MAX_COMPONENTS; i++) {
+                    json_t *c = jc->v.arr.items[i];
+                    if (!c || c->type != JSON_OBJECT) continue;
+                    const char *cn = json_str(c, "name", "");
+                    if (!*cn || !store_name_ok(cn)) continue;
+                    warp_component_t *comp = &manifest.components[manifest.comp_count];
+                    memset(comp, 0, sizeof(*comp));
+                    strncpy(comp->name, cn, sizeof(comp->name) - 1);
+                    json_t *jp = json_get(c, "paths");
+                    if (jp && jp->type == JSON_ARRAY) {
+                        for (int k = 0; k < jp->v.arr.count; k++) {
+                            json_t *p = jp->v.arr.items[k];
+                            if (!p || p->type != JSON_STRING || !*p->v.s) continue;
+                            if (strspn(p->v.s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/+-") != strlen(p->v.s)) continue;
+                            if (strstr(p->v.s, "..")) continue;
+                            size_t used = strlen(comp->paths);
+                            snprintf(comp->paths + used, sizeof(comp->paths) - used, "%s%s", used ? " " : "", p->v.s);
+                        }
+                    }
+                    comp->def = 1;
+                    json_t *jdf = json_get(c, "default");
+                    if (jdf && jdf->type == JSON_BOOL) comp->def = jdf->v.b;
+                    manifest.comp_count++;
+                }
+            }
             json_free(jm);
         }
     }
@@ -171,7 +207,45 @@ static int install_archive(const warp_pkg_entry_t *entry, const char *tmp_path) 
     hash12[12] = '\0';
 
     warp_info("Installing to store...");
-    if (store_add(&manifest, tmp_path, entry->sha256) != WARP_OK) {
+    /* Which components to unpack: the defaults, then what the version being
+     * replaced left out (an upgrade keeps the choice), then --with/--without. */
+    char disabled[256] = "";
+    if (manifest.comp_count > 0) {
+        int want[WARP_MAX_COMPONENTS];
+        char names[256] = "";
+        for (int i = 0; i < manifest.comp_count; i++) {
+            want[i] = manifest.components[i].def;
+            if (names[0]) strncat(names, ", ", sizeof(names) - strlen(names) - 1);
+            strncat(names, manifest.components[i].name, sizeof(names) - strlen(names) - 1);
+        }
+        if (!*g_install_with && !*g_install_without && g_prev_disabled[0]) {
+            for (char *tok = strtok(g_prev_disabled, " "); tok; tok = strtok(NULL, " "))
+                for (int i = 0; i < manifest.comp_count; i++)
+                    if (strcmp(manifest.components[i].name, tok) == 0) want[i] = 0;
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            const char *list = pass ? g_install_without : g_install_with;
+            char work[256];
+            snprintf(work, sizeof(work), "%s", list);
+            for (char *tok = strtok(work, " "); tok; tok = strtok(NULL, " ")) {
+                int found = 0;
+                for (int i = 0; i < manifest.comp_count; i++)
+                    if (strcmp(manifest.components[i].name, tok) == 0) { want[i] = pass ? 0 : 1; found = 1; }
+                if (!found) {
+                    warp_err("%s has no component '%s' (it has: %s)", entry->name, tok, names);
+                    remove(tmp_path);
+                    return WARP_ERR_INVAL;
+                }
+            }
+        }
+        for (int i = 0; i < manifest.comp_count; i++)
+            if (!want[i]) {
+                if (disabled[0]) strncat(disabled, " ", sizeof(disabled) - strlen(disabled) - 1);
+                strncat(disabled, manifest.components[i].name, sizeof(disabled) - strlen(disabled) - 1);
+            }
+    }
+    snprintf(g_last_disabled, sizeof(g_last_disabled), "%s", disabled);
+    if (store_add_ex(&manifest, tmp_path, entry->sha256, disabled) != WARP_OK) {
         warp_err("Failed to add to store");
         remove(tmp_path);
         return WARP_ERR_IO;
@@ -195,6 +269,8 @@ static const char *repo_tracker(const warp_repo_t *repo) {
 }
 
 static void announce(const warp_pkg_entry_t *entry, const warp_repo_t *repo) {
+    /* WARP_NO_P2P: offline runs and the test suite never talk to the tracker. */
+    if (getenv("WARP_NO_P2P")) return;
     if (g_warp_root[0] || !warp_target_is_host()) return;   /* a staged system is not a seeding node */
     const char *tracker = repo_tracker(repo);
     if (!tracker[0]) return;
@@ -327,18 +403,44 @@ static int install_entry(const warp_index_t *idx, const warp_pkg_entry_t *entry,
     if (rc != WARP_OK) return rc;
     warp_ok("SHA256 verified");
 
+    /* An upgrade keeps the components the version being replaced left out. */
+    g_prev_disabled[0] = g_last_disabled[0] = '\0';
+    if (installed && installed->store_path[0])
+        store_components_disabled(installed->store_path, g_prev_disabled, sizeof(g_prev_disabled));
     rc = install_archive(entry, tmp_path);
     if (rc != WARP_OK) return rc;
 
     warp_ok("%s: %s %s", installed ? "Upgraded" : "Installed", entry->name, entry->version);
+    if (g_last_disabled[0])
+        warp_info("%s: components left out: %s  (add one: warp install %s --with <name>)",
+                  entry->name, g_last_disabled, entry->name);
     announce(entry, repo);
     return WARP_OK;
 }
 
 /* ── warp install <pkg>[@version] ────────────────────────────── */
 int cmd_install(int argc, char **argv) {
-    if (argc < 1) { warp_err("Usage: warp install <package>[@version]"); return 1; }
-    const char *spec = argv[0];
+    /* --with <part> / --without <part> (also "--with=<part>"), repeatable, pick
+     * the optional components of the package; everything else is the package. */
+    g_install_with[0] = g_install_without[0] = '\0';
+    char *pos[argc > 0 ? (size_t)argc : 1];
+    int npos = 0;
+    for (int i = 0; i < argc; i++) {
+        const char *a = argv[i], *val = NULL;
+        char *dst = NULL;
+        if (!strncmp(a, "--with=", 7))            { dst = g_install_with;    val = a + 7; }
+        else if (!strncmp(a, "--without=", 10))   { dst = g_install_without; val = a + 10; }
+        else if (!strcmp(a, "--with") || !strcmp(a, "--without")) {
+            dst = strcmp(a, "--without") == 0 ? g_install_without : g_install_with;
+            if (i + 1 >= argc) { warp_err("%s needs a component name", a); return 1; }
+            val = argv[++i];
+        } else { pos[npos++] = argv[i]; continue; }
+        if (!*val) { warp_err("%s needs a component name", a); return 1; }
+        if (*dst) strncat(dst, " ", sizeof(g_install_with) - strlen(dst) - 1);
+        strncat(dst, val, sizeof(g_install_with) - strlen(dst) - 1);
+    }
+    if (npos != 1) { warp_err("Usage: warp install <package>[@version] [--with <part>] [--without <part>]"); return 1; }
+    const char *spec = pos[0];
 
     if (store_init() != WARP_OK) return 1;
 
@@ -360,12 +462,22 @@ int cmd_install(int argc, char **argv) {
         store_versions(name, &v, &n);
         int have = 0;
         for (int i = 0; i < n; i++) if (strcmp(v[i].version, want) == 0) have = 1;
-        free(v);
-        if (have) {
+        if (have && !(*g_install_with || *g_install_without)) {
+            free(v);
             if (store_switch(name, want) != WARP_OK) return 1;
             warp_ok("%s %s was already in the store: now active", name, want);
             return 0;
         }
+        if (have) {
+            /* That version with another set of components: unpack it anew. */
+            for (int i = 0; i < n; i++)
+                if (strcmp(v[i].version, want) == 0) {
+                    char rm[768];
+                    snprintf(rm, sizeof(rm), "rm -rf %.500s", v[i].path);
+                    system(rm);
+                }
+        }
+        free(v);
 
         warp_index_t idx;
         if (index_load(&idx, 0) != WARP_OK) { warp_err("Cannot load package index"); return 1; }
@@ -388,7 +500,12 @@ int cmd_install(int argc, char **argv) {
 
     const char *name = spec;
     warp_installed_t info;
-    if (store_is_installed(name, &info)) {
+    if (store_is_installed(name, &info) && (*g_install_with || *g_install_without)) {
+        /* The same version with another set of components: unpack it anew. */
+        char rm[768];
+        snprintf(rm, sizeof(rm), "rm -rf %.500s", info.store_path);
+        system(rm);
+    } else if (store_is_installed(name, &info)) {
         warp_warn("%s is already installed (version %s)", name, info.version);
         printf("  Use 'warp upgrade %s' to move to the latest version,\n", name);
         printf("  'warp install %s@<version>' for a specific one, or 'warp rollback %s'.\n", name, name);
@@ -770,7 +887,11 @@ int cmd_info(int argc, char **argv) {
         printf("\n  " WARP_BOLD "%s" WARP_RESET " [installed]\n", name);
         printf("  Version:    %s\n", inst.version);
         printf("  Store ID:   %s\n", inst.hash12);
-        printf("  Store path: %s\n\n", inst.store_path);
+        printf("  Store path: %s\n", inst.store_path);
+        char comps[512];
+        if (store_components_report(inst.store_path, comps, sizeof(comps)) == WARP_OK)
+            printf("  Components:  %s\n", comps);
+        printf("\n");
     }
 
     /* Show index info */

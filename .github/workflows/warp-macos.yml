@@ -33,6 +33,9 @@ jobs:
         run: sh tests/versions.sh
       - name: License of a package
         run: sh tests/license.sh
+              
+        - name: Optional components of a package
+          run: sh tests/components.sh
       - name: Platforms and libc
         run: sh tests/multi-platform.sh
       - name: Node and anonymous statistics
