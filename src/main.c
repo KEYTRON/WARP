@@ -65,6 +65,7 @@ static void print_help(void) {
         "    verify     <file> --pubkey <hex>   Check <file>.sig (Ed25519)\n"
         "    pubkey     <private-key-file>      Print the matching public key\n"
         "    sha256     <file>...   Print SHA-256 sums (like sha256sum)\n"
+        "    node       <sub>       Node certificates: keygen, sign-cert, verify-cert, revoke\n"
         "    pack       <dir>       Create .warp from a directory\n"
         "    delta      <old> <new> <out>   Build a delta between two archives\n"
         "    seed                   Seed installed packages to peers (one node process)\n"
@@ -137,6 +138,7 @@ static const cmd_t commands[] = {
     { "links",     cmd_links     },
     { "export",    cmd_export    },
     { "apply",     cmd_apply     },
+    { "node",      cmd_node      },
     { NULL, NULL }
 };
 

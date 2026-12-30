@@ -25,6 +25,7 @@ SRCS    = $(SRC_DIR)/main.c \
           $(SRC_DIR)/versions.c \
           $(SRC_DIR)/license.c \
           $(SRC_DIR)/sha256.c \
+          $(SRC_DIR)/nodecert.c \
           $(SRC_DIR)/vendor/monocypher.c \
           $(SRC_DIR)/vendor/monocypher-ed25519.c
 
