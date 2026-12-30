@@ -646,6 +646,8 @@ static void repo_usage(void) {
     warp_err("       warp repo add <name> <url> --pubkey <hex64> [--mirror <url>]...");
     warp_err("       warp repo remove|enable|disable <name>");
     warp_err("       warp repo init <dir> [--name <n>] [--key <priv>] [--url <base>] [--expires-days <N>]");
+    warp_err("                      [--split-keys]");
+    warp_err("       warp repo rotate-index-key <dir> --root-key <root.key> [--expires-days <N>]");
 }
 
 static int repo_name_ok(const char *n) {
@@ -656,6 +658,7 @@ static int repo_name_ok(const char *n) {
 }
 
 static int cmd_repo_init(int argc, char **argv);
+static int cmd_repo_rotate_index_key(int argc, char **argv);
 
 int cmd_repo(int argc, char **argv) {
     if (argc < 1) { repo_usage(); return 1; }
@@ -665,6 +668,9 @@ int cmd_repo(int argc, char **argv) {
 
     if (strcmp(argv[0], "init") == 0)
         return cmd_repo_init(argc - 1, argv + 1);
+
+    if (strcmp(argv[0], "rotate-index-key") == 0)
+        return cmd_repo_rotate_index_key(argc - 1, argv + 1);
 
     if (strcmp(argv[0], "list") == 0 || strcmp(argv[0], "ls") == 0) {
         printf("\n  " WARP_BOLD "%-12s %-8s %s" WARP_RESET "\n\n", "Repository", "State", "Mirrors / key");
@@ -1544,10 +1550,16 @@ static void json_serialize_to(json_t *node, strbuf_t *sb, int indent) {
 
 typedef struct {
     char name[WARP_REPO_NAME];
-    char pubkey[65];            /* 64 hex + NUL */
-    char key[512];              /* path to private key */
+    char pubkey[65];            /* 64 hex + NUL: the key clients pin */
+    char key[1200];             /* path to the private key that signs index.json */
     char url[WARP_MAX_URL];     /* base URL for packages */
     int  expires_days;
+    /* Split keys (0.4.16): the pinned key is the offline root key and signs only
+     * keys.json, while `key` is the index key that signs index.json. */
+    int  split_keys;
+    char root_pubkey[65];
+    char index_pubkey[65];
+    char online_pubkey[65];     /* optional: node and tracker metadata */
 } repo_conf_t;
 
 static void repo_conf_defaults(repo_conf_t *c) {
@@ -1569,14 +1581,113 @@ static int repo_conf_load(const char *dir, repo_conf_t *c) {
         if (!eq) continue;
         *eq = '\0';
         const char *key = line, *val = eq + 1;
-        if      (strcmp(key, "name") == 0)         snprintf(c->name, sizeof(c->name), "%s", val);
-        else if (strcmp(key, "pubkey") == 0)       snprintf(c->pubkey, sizeof(c->pubkey), "%s", val);
-        else if (strcmp(key, "key") == 0)          snprintf(c->key, sizeof(c->key), "%s", val);
-        else if (strcmp(key, "url") == 0)          snprintf(c->url, sizeof(c->url), "%s", val);
-        else if (strcmp(key, "expires_days") == 0) c->expires_days = atoi(val);
+        if      (strcmp(key, "name") == 0)          snprintf(c->name, sizeof(c->name), "%s", val);
+        else if (strcmp(key, "pubkey") == 0)        snprintf(c->pubkey, sizeof(c->pubkey), "%s", val);
+        else if (strcmp(key, "key") == 0)           snprintf(c->key, sizeof(c->key), "%s", val);
+        else if (strcmp(key, "url") == 0)           snprintf(c->url, sizeof(c->url), "%s", val);
+        else if (strcmp(key, "expires_days") == 0)  c->expires_days = atoi(val);
+        else if (strcmp(key, "split_keys") == 0)    c->split_keys = atoi(val) != 0;
+        else if (strcmp(key, "root_pubkey") == 0)   snprintf(c->root_pubkey, sizeof(c->root_pubkey), "%s", val);
+        else if (strcmp(key, "index_pubkey") == 0)  snprintf(c->index_pubkey, sizeof(c->index_pubkey), "%s", val);
+        else if (strcmp(key, "online_pubkey") == 0) snprintf(c->online_pubkey, sizeof(c->online_pubkey), "%s", val);
     }
     free(text);
     return WARP_OK;
+}
+
+/* Write <dir>/repo.conf: the single-key fields, plus the split-key ones once
+ * the root key lives offline. */
+static int repo_conf_write(const char *dir, const repo_conf_t *c) {
+    char path[600];
+    snprintf(path, sizeof(path), "%s/repo.conf", dir);
+    FILE *f = fopen(path, "w");
+    if (!f) return WARP_ERR_IO;
+    fprintf(f, "name=%s\n", c->name);
+    fprintf(f, "pubkey=%s\n", c->pubkey);
+    fprintf(f, "key=%s\n", c->key);
+    if (c->url[0]) fprintf(f, "url=%s\n", c->url);
+    fprintf(f, "expires_days=%d\n", c->expires_days);
+    if (c->split_keys) {
+        fprintf(f, "split_keys=1\n");
+        fprintf(f, "root_pubkey=%s\n", c->root_pubkey);
+        fprintf(f, "index_pubkey=%s\n", c->index_pubkey);
+        if (c->online_pubkey[0]) fprintf(f, "online_pubkey=%s\n", c->online_pubkey);
+    }
+    fclose(f);
+    return WARP_OK;
+}
+
+/* `warp keygen` prints a C array meant for crypto.c; the repository commands
+ * only want the files. Portably silence it (musl declares stdout as an array
+ * that may not be assigned, so the descriptor is redirected instead). */
+static int keygen_quiet(const char *priv_path, const char *pub_path) {
+    fflush(stdout);
+    int saved_fd = dup(STDOUT_FILENO);
+    int devnull = open("/dev/null", O_WRONLY);
+    if (saved_fd >= 0 && devnull >= 0) {
+        dup2(devnull, STDOUT_FILENO);
+        close(devnull);
+    } else if (devnull >= 0) {
+        close(devnull);
+    }
+    int rc = warp_keygen(priv_path, pub_path);
+    fflush(stdout);
+    if (saved_fd >= 0) {
+        dup2(saved_fd, STDOUT_FILENO);
+        close(saved_fd);
+    }
+    return rc;
+}
+
+/* Write `data` through a temporary file, so a crash never leaves half a
+ * document where a signed one is expected. */
+static int write_text_atomic(const char *path, const char *data) {
+    char tmp[700];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", path, (int)getpid());
+    FILE *f = fopen(tmp, "w");
+    if (!f) return WARP_ERR_IO;
+    size_t len = strlen(data);
+    int rc = fwrite(data, 1, len, f) == len ? WARP_OK : WARP_ERR_IO;
+    if (fclose(f) != 0) rc = WARP_ERR_IO;
+    if (rc == WARP_OK && rename(tmp, path) != 0) rc = WARP_ERR_IO;
+    if (rc != WARP_OK) remove(tmp);
+    return rc;
+}
+
+/* Sign `path` with `priv` and write the detached signature to `sig_path`. */
+static int sign_file_to(const char *path, const char *priv, const char *sig_path) {
+    char sig_b64[128];
+    if (warp_sign_file(path, priv, sig_b64) != WARP_OK) return WARP_ERR_SIG;
+    FILE *f = fopen(sig_path, "w");
+    if (!f) return WARP_ERR_IO;
+    fprintf(f, "%s\n", sig_b64);
+    fclose(f);
+    return WARP_OK;
+}
+
+/* Print a public key as 64 hex characters. */
+static void pubkey_hex(const uint8_t pub[32], char out[65]) {
+    for (int i = 0; i < 32; i++) sprintf(out + 2 * i, "%02x", pub[i]);
+    out[64] = '\0';
+}
+
+/* keys.json, signed by the offline root key: which index key may sign
+ * index.json, until when, and at which keys_version. */
+static void keys_json_build(strbuf_t *sb, long long keys_version, long long expires,
+                            const char *index_hex, const char *online_hex) {
+    sb_puts(sb, "{\n");
+    sb_printf(sb, "  \"schema\": 1,\n");
+    sb_printf(sb, "  \"keys_version\": %lld,\n", keys_version);
+    sb_printf(sb, "  \"expires\": %lld,\n", expires);
+    sb_puts(sb, "  \"index_pubkey\": \"");
+    sb_puts(sb, index_hex);
+    sb_puts(sb, "\"");
+    if (online_hex && *online_hex) {
+        sb_puts(sb, ",\n  \"online_pubkey\": \"");
+        sb_puts(sb, online_hex);
+        sb_puts(sb, "\"");
+    }
+    sb_puts(sb, "\n}\n");
 }
 
 /* ── warp repo init <dir> [options] ──────────────────────────── */
@@ -1584,20 +1695,26 @@ static int repo_conf_load(const char *dir, repo_conf_t *c) {
 static int cmd_repo_init(int argc, char **argv) {
     if (argc < 1) {
         warp_err("Usage: warp repo init <dir> [--name <n>] [--key <priv>] [--url <base>] [--expires-days <N>]");
+        warp_err("                       [--split-keys]");
         return 1;
     }
     const char *dir = argv[0];
     const char *name = NULL, *key_path = NULL, *url = NULL;
-    int expires_days = 90;
+    int expires_days = 90, split_keys = 0;
 
     for (int i = 1; i < argc; i++) {
         if      (strcmp(argv[i], "--name") == 0 && i + 1 < argc)         name = argv[++i];
         else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc)          key_path = argv[++i];
         else if (strcmp(argv[i], "--url") == 0 && i + 1 < argc)          url = argv[++i];
         else if (strcmp(argv[i], "--expires-days") == 0 && i + 1 < argc) expires_days = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--split-keys") == 0)                   split_keys = 1;
         else { warp_err("Unknown option: %s", argv[i]); return 1; }
     }
     if (expires_days <= 0) expires_days = 90;
+    if (split_keys && key_path) {
+        warp_err("--split-keys generates its own keys; drop --key");
+        return 1;
+    }
 
     /* Default name: basename of the directory, or "custom". */
     char defname[WARP_REPO_NAME] = "custom";
@@ -1618,28 +1735,87 @@ static int cmd_repo_init(int argc, char **argv) {
     /* Create the directory layout. */
     char packages_dir[600], deltas_dir[600], keys_dir[600], conf_path[600];
     char index_path[600], sig_path[600];
-    snprintf(packages_dir, sizeof(packages_dir), "%s/packages", dir);
-    snprintf(deltas_dir,   sizeof(deltas_dir),   "%s/deltas",   dir);
-    snprintf(keys_dir,     sizeof(keys_dir),     "%s/keys",     dir);
-    snprintf(conf_path,    sizeof(conf_path),    "%s/repo.conf", dir);
-    snprintf(index_path,   sizeof(index_path),   "%s/index.json", dir);
-    snprintf(sig_path,     sizeof(sig_path),     "%s/index.json.sig", dir);
+    char keys_json_path[600], keys_sig_path[600];
+    snprintf(packages_dir,   sizeof(packages_dir),   "%s/packages", dir);
+    snprintf(deltas_dir,     sizeof(deltas_dir),     "%s/deltas",   dir);
+    snprintf(keys_dir,       sizeof(keys_dir),       "%s/keys",     dir);
+    snprintf(conf_path,      sizeof(conf_path),      "%s/repo.conf", dir);
+    snprintf(index_path,     sizeof(index_path),     "%s/index.json", dir);
+    snprintf(sig_path,       sizeof(sig_path),       "%s/index.json.sig", dir);
+    snprintf(keys_json_path, sizeof(keys_json_path), "%s/keys.json", dir);
+    snprintf(keys_sig_path,  sizeof(keys_sig_path),  "%s/keys.json.sig", dir);
 
     if (mkdirs(packages_dir, 0755) != WARP_OK) { warp_err("Cannot create %s", packages_dir); return 1; }
     if (mkdirs(deltas_dir,   0755) != WARP_OK) { warp_err("Cannot create %s", deltas_dir);   return 1; }
 
-    /* Keys: use --key, or generate a fresh pair at <dir>/keys/repo.key. */
+    /* Keys. Single key (the default): one pair at <dir>/keys/repo.key whose
+     * public half clients pin. Split keys: the root key (offline, pinned by
+     * clients) signs only keys.json, the index key signs index.json, the online
+     * key is for node and tracker metadata. `priv_path` is always the key that
+     * signs the index, so `warp publish` never needs root.key. */
     char priv_path[1200], pub_path[1200];
     uint8_t pub[32];
-    char pub_hex[65];
+    char pub_hex[65] = "";
+    char root_hex[65] = "", index_hex[65] = "", online_hex[65] = "";
+    repo_conf_t conf;
+    repo_conf_defaults(&conf);
+    snprintf(conf.name, sizeof(conf.name), "%s", name);
+    conf.expires_days = expires_days;
+    if (url && *url) snprintf(conf.url, sizeof(conf.url), "%s", url);
 
-    if (key_path) {
+    if (split_keys) {
+        static const char *kn[3] = { "root", "index", "online" };
+        char kpriv[3][1200], kpub[3][1200];
+        if (mkdirs(keys_dir, 0755) != WARP_OK) { warp_err("Cannot create %s", keys_dir); return 1; }
+        for (int i = 0; i < 3; i++) {
+            snprintf(kpriv[i], sizeof(kpriv[i]), "%s/%s.key", keys_dir, kn[i]);
+            snprintf(kpub[i],  sizeof(kpub[i]),  "%s/%s.pub", keys_dir, kn[i]);
+            if (path_exists(kpriv[i])) {
+                warp_err("%s already exists — refusing to overwrite keys", kpriv[i]);
+                return 1;
+            }
+            if (keygen_quiet(kpriv[i], kpub[i]) != WARP_OK) { warp_err("Key generation failed"); return 1; }
+        }
+        uint8_t kp[3][32];
+        char kp_hex[3][65];
+        for (int i = 0; i < 3; i++) {
+            if (warp_pubkey_of(kpriv[i], kp[i]) != WARP_OK) { warp_err("Cannot derive public key"); return 1; }
+            pubkey_hex(kp[i], kp_hex[i]);
+        }
+        snprintf(root_hex,   sizeof(root_hex),   "%s", kp_hex[0]);
+        snprintf(index_hex,  sizeof(index_hex),  "%s", kp_hex[1]);
+        snprintf(online_hex, sizeof(online_hex), "%s", kp_hex[2]);
+        snprintf(priv_path, sizeof(priv_path), "%s", kpriv[1]);
+        snprintf(pub_path,  sizeof(pub_path),  "%s", kpub[1]);
+        snprintf(pub_hex,   sizeof(pub_hex),   "%s", root_hex);
+        conf.split_keys = 1;
+        snprintf(conf.pubkey,        sizeof(conf.pubkey),        "%s", root_hex);
+        snprintf(conf.root_pubkey,   sizeof(conf.root_pubkey),   "%s", root_hex);
+        snprintf(conf.index_pubkey,  sizeof(conf.index_pubkey),  "%s", index_hex);
+        snprintf(conf.online_pubkey, sizeof(conf.online_pubkey), "%s", online_hex);
+        snprintf(conf.key,           sizeof(conf.key),           "%s", priv_path);
+
+        /* The delegation document, good for a year and signed by the root key
+         * alone: the root key itself never comes near index.json. */
+        strbuf_t kj; sb_init(&kj);
+        keys_json_build(&kj, 1, (long long)time(NULL) + 365LL * 86400, index_hex, online_hex);
+        int krc = write_text_atomic(keys_json_path, kj.data ? kj.data : "");
+        sb_free(&kj);
+        if (krc != WARP_OK) { warp_err("Cannot write %s", keys_json_path); return 1; }
+        if (sign_file_to(keys_json_path, kpriv[0], keys_sig_path) != WARP_OK) {
+            warp_err("Signing keys.json failed (root key at %s?)", kpriv[0]);
+            return 1;
+        }
+    } else if (key_path) {
         snprintf(priv_path, sizeof(priv_path), "%s", key_path);
         if (warp_pubkey_of(priv_path, pub) != WARP_OK) {
             warp_err("Cannot read a 32-byte hex private key from %s", priv_path);
             return 1;
         }
         snprintf(pub_path, sizeof(pub_path), "%s", "");
+        pubkey_hex(pub, pub_hex);
+        snprintf(conf.pubkey, sizeof(conf.pubkey), "%s", pub_hex);
+        snprintf(conf.key,    sizeof(conf.key),    "%s", priv_path);
     } else {
         if (mkdirs(keys_dir, 0755) != WARP_OK) { warp_err("Cannot create %s", keys_dir); return 1; }
         snprintf(priv_path, sizeof(priv_path), "%s/repo.key", keys_dir);
@@ -1648,37 +1824,15 @@ static int cmd_repo_init(int argc, char **argv) {
             warp_err("%s already exists — refusing to overwrite keys", priv_path);
             return 1;
         }
-        /* warp_keygen prints a C array; suppress it portably (musl stdout is const). */
-        fflush(stdout);
-        int saved_fd = dup(STDOUT_FILENO);
-        int devnull = open("/dev/null", O_WRONLY);
-        if (saved_fd >= 0 && devnull >= 0) {
-            dup2(devnull, STDOUT_FILENO);
-            close(devnull);
-        } else if (devnull >= 0) {
-            close(devnull);
-        }
-        int krc = warp_keygen(priv_path, pub_path);
-        fflush(stdout);
-        if (saved_fd >= 0) {
-            dup2(saved_fd, STDOUT_FILENO);
-            close(saved_fd);
-        }
-        if (krc != WARP_OK) { warp_err("Key generation failed"); return 1; }
+        if (keygen_quiet(priv_path, pub_path) != WARP_OK) { warp_err("Key generation failed"); return 1; }
         if (warp_pubkey_of(priv_path, pub) != WARP_OK) { warp_err("Cannot derive public key"); return 1; }
+        pubkey_hex(pub, pub_hex);
+        snprintf(conf.pubkey, sizeof(conf.pubkey), "%s", pub_hex);
+        snprintf(conf.key,    sizeof(conf.key),    "%s", priv_path);
     }
-    for (int i = 0; i < 32; i++) sprintf(pub_hex + 2 * i, "%02x", pub[i]);
-    pub_hex[64] = '\0';
 
     /* repo.conf */
-    FILE *conf = fopen(conf_path, "w");
-    if (!conf) { warp_err("Cannot write %s", conf_path); return 1; }
-    fprintf(conf, "name=%s\n", name);
-    fprintf(conf, "pubkey=%s\n", pub_hex);
-    fprintf(conf, "key=%s\n", priv_path);
-    if (url && *url) fprintf(conf, "url=%s\n", url);
-    fprintf(conf, "expires_days=%d\n", expires_days);
-    fclose(conf);
+    if (repo_conf_write(dir, &conf) != WARP_OK) { warp_err("Cannot write %s", conf_path); return 1; }
 
     /* Initial signed index.json: schema fields the client reads. */
     time_t now = time(NULL);
@@ -1728,12 +1882,186 @@ static int cmd_repo_init(int argc, char **argv) {
     printf("  Private key: %s\n", priv_path);
     if (url && *url) printf("  URL base:   %s\n", url);
     printf("  Expires:    %d days\n", expires_days);
+    if (split_keys) {
+        printf("  Split keys: root (offline), index, online\n");
+        printf("    root.pub   %s\n", root_hex);
+        printf("    index.pub  %s   (signs index.json)\n", index_hex);
+        printf("    online.pub %s   (node and tracker metadata)\n", online_hex);
+        printf("    keys.json  %s  + .sig, signed by root.key\n", keys_json_path);
+        printf("\n");
+        printf("  Keep %s/keys/root.key offline: `warp publish` signs with\n", dir);
+        printf("  index.key and never needs the root key.\n");
+        printf("  Replace a leaked index key with:\n");
+        printf("    warp repo rotate-index-key %s --root-key <path to root.key>\n", dir);
+    }
     printf("\n");
     printf("  Publish packages with:\n");
     printf("    warp publish <archive.warp> --repo %s\n", dir);
     printf("\n");
     printf("  Clients add this repository with:\n");
     printf("    warp repo add %s <url> --pubkey %s\n\n", name, pub_hex);
+    return 0;
+}
+
+/* ── warp repo rotate-index-key <dir> --root-key <path> ──────── */
+
+/* Replace the index key without bringing the root key online: the root key
+ * signs a new keys.json (keys_version + 1) naming the fresh index key, and the
+ * existing index.json is re-signed with that key. Everything the old index key
+ * signed becomes worthless, which is what a leaked key needs. */
+static int cmd_repo_rotate_index_key(int argc, char **argv) {
+    if (argc < 1) {
+        warp_err("Usage: warp repo rotate-index-key <dir> --root-key <root.key> [--expires-days <N>]");
+        return 1;
+    }
+    const char *dir = argv[0], *root_key = NULL;
+    int expires_days = 365;
+    for (int i = 1; i < argc; i++) {
+        if      (strcmp(argv[i], "--root-key") == 0 && i + 1 < argc)     root_key = argv[++i];
+        else if (strcmp(argv[i], "--expires-days") == 0 && i + 1 < argc) expires_days = atoi(argv[++i]);
+        else { warp_err("Unknown option: %s", argv[i]); return 1; }
+    }
+    if (!root_key) {
+        warp_err("--root-key <path> is required: only the offline root key may name a new index key");
+        return 1;
+    }
+    if (expires_days <= 0) expires_days = 365;
+
+    repo_conf_t conf;
+    if (repo_conf_load(dir, &conf) != WARP_OK) {
+        warp_err("%s is not an initialized repository (no repo.conf)", dir);
+        return 1;
+    }
+    if (!conf.split_keys || !conf.root_pubkey[0]) {
+        warp_err("%s has a single key: there is no index key to rotate", dir);
+        warp_err("A split-key repository is created with: warp repo init <dir> --split-keys");
+        return 1;
+    }
+
+    /* Only the key clients pin may bless an index key. */
+    uint8_t root_pub[32];
+    char given[65];
+    if (warp_pubkey_of(root_key, root_pub) != WARP_OK) {
+        warp_err("Cannot read a 32-byte hex private key from %s", root_key);
+        return 1;
+    }
+    pubkey_hex(root_pub, given);
+    if (strcmp(given, conf.root_pubkey) != 0) {
+        warp_err("%s is not this repository's root key", root_key);
+        printf("  repo.conf root_pubkey: %s\n", conf.root_pubkey);
+        printf("  the key given:         %s\n", given);
+        return 1;
+    }
+
+    char keys_json_path[600], keys_sig_path[600], index_path[600], index_sig_path[600];
+    char idx_priv[1200], idx_pub_path[1200];
+    snprintf(keys_json_path, sizeof(keys_json_path), "%s/keys.json", dir);
+    snprintf(keys_sig_path,  sizeof(keys_sig_path),  "%s/keys.json.sig", dir);
+    snprintf(index_path,     sizeof(index_path),     "%s/index.json", dir);
+    snprintf(index_sig_path, sizeof(index_sig_path), "%s/index.json.sig", dir);
+    snprintf(idx_priv,       sizeof(idx_priv),       "%s/keys/index.key", dir);
+    snprintf(idx_pub_path,   sizeof(idx_pub_path),   "%s/keys/index.pub", dir);
+
+    if (!path_exists(index_path)) {
+        warp_err("%s has no index.json to re-sign", dir);
+        return 1;
+    }
+
+    /* The document being replaced must be the current, root-signed one: the
+     * new keys_version is derived from it, and a stale file would let the
+     * number go backwards or bless a key the root never approved. */
+    long long prev_version = 0;
+    char online_hex[65] = "";
+    {
+        size_t n = 0;
+        char *ktext = read_file(keys_json_path, &n);
+        char *ksig  = ktext ? read_file(keys_sig_path, &n) : NULL;
+        if (!ktext || !ksig) {
+            warp_err("%s has no keys.json + keys.json.sig — refusing to rotate", dir);
+            free(ktext);
+            free(ksig);
+            return 1;
+        }
+        size_t sl = strlen(ksig);
+        while (sl > 0 && (ksig[sl-1] == '\n' || ksig[sl-1] == '\r' || ksig[sl-1] == ' '))
+            ksig[--sl] = '\0';
+        if (warp_verify_sig_with_key(ktext, ksig, root_pub) != WARP_OK) {
+            warp_err("%s/keys.json is not signed by %s — refusing to rotate", dir, root_key);
+            free(ktext);
+            free(ksig);
+            return 1;
+        }
+        json_t *root = json_parse(ktext);
+        json_t *kv = root ? json_get(root, "keys_version") : NULL;
+        if (kv && kv->type == JSON_NUMBER) prev_version = (long long)kv->v.n;
+        if (root) snprintf(online_hex, sizeof(online_hex), "%s", json_str(root, "online_pubkey", ""));
+        json_free(root);
+        free(ktext);
+        free(ksig);
+    }
+    if (prev_version <= 0) {
+        warp_err("%s/keys.json carries no keys_version — refusing to rotate", dir);
+        return 1;
+    }
+    char old_index_hex[65];
+    snprintf(old_index_hex, sizeof(old_index_hex), "%s", conf.index_pubkey);
+
+    /* A fresh index key; the old one is gone, which is the point. */
+    if (keygen_quiet(idx_priv, idx_pub_path) != WARP_OK) {
+        warp_err("Key generation failed (%s)", idx_priv);
+        return 1;
+    }
+    uint8_t idx_pub[32];
+    char idx_hex[65];
+    if (warp_pubkey_of(idx_priv, idx_pub) != WARP_OK) {
+        warp_err("Cannot derive the new public key");
+        return 1;
+    }
+    pubkey_hex(idx_pub, idx_hex);
+
+    /* The new delegation document, signed by the offline root key. The old
+     * signature goes first: a crash between the writes must never leave a new
+     * keys.json beside the previous keys.json.sig. */
+    long long version = prev_version + 1;
+    long long expires = (long long)time(NULL) + (long long)expires_days * 86400;
+    strbuf_t kj; sb_init(&kj);
+    keys_json_build(&kj, version, expires, idx_hex,
+                    online_hex[0] ? online_hex : conf.online_pubkey);
+    int rc = write_text_atomic(keys_json_path, kj.data ? kj.data : "");
+    sb_free(&kj);
+    if (rc != WARP_OK) { warp_err("Cannot write %s", keys_json_path); return 1; }
+    remove(keys_sig_path);
+    if (sign_file_to(keys_json_path, root_key, keys_sig_path) != WARP_OK) {
+        warp_err("Signing keys.json with %s failed", root_key);
+        return 1;
+    }
+
+    /* repo.conf: `warp publish` keeps signing with index.key, never root.key. */
+    snprintf(conf.index_pubkey, sizeof(conf.index_pubkey), "%s", idx_hex);
+    snprintf(conf.key,          sizeof(conf.key),          "%s", idx_priv);
+    if (!conf.online_pubkey[0] && online_hex[0])
+        snprintf(conf.online_pubkey, sizeof(conf.online_pubkey), "%s", online_hex);
+    if (repo_conf_write(dir, &conf) != WARP_OK) {
+        warp_err("Cannot write %s/repo.conf", dir);
+        return 1;
+    }
+
+    /* The index keeps its version and content: only the signer changes. */
+    if (sign_file_to(index_path, idx_priv, index_sig_path) != WARP_OK) {
+        warp_err("Re-signing %s with %s failed", index_path, idx_priv);
+        return 1;
+    }
+
+    printf("\n");
+    warp_ok("Index key rotated in %s", dir);
+    printf("  keys_version: %lld -> %lld\n", prev_version, version);
+    printf("  Old index key: %s\n", old_index_hex[0] ? old_index_hex : "(not recorded)");
+    printf("  New index key: %s\n", idx_hex);
+    printf("  keys.json expires: %lld (%d days)\n", expires, expires_days);
+    printf("  index.json re-signed with %s\n", idx_priv);
+    printf("\n");
+    printf("  Publish the new keys.json, keys.json.sig and index.json.sig together:\n");
+    printf("  the old index key is worthless from now on.\n\n");
     return 0;
 }
 

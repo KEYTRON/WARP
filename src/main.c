@@ -54,6 +54,8 @@ static void print_help(void) {
         "    repo       list|add|remove|enable|disable|init   Manage repositories\n"
         "      add <name> <url> --pubkey <hex> [--mirror <url>]...\n"
         "      init <dir> [--name <n>] [--key <priv>] [--url <base>] [--expires-days <N>]\n"
+        "      init <dir> --split-keys  root (offline), index and online keys\n"
+        "      rotate-index-key <dir> --root-key <priv>  New index key, keys_version + 1\n"
         "    publish    <archive.warp> --repo <dir> [--key <priv>] [--url-base <url>]\n"
         "               [--notes <text>|--notes-file <path>] [--expires-days <N>]\n"
         "    keygen     [priv pub]  Generate Ed25519 signing keypair\n"

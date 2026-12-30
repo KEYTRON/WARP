@@ -1,6 +1,6 @@
 # WARP roadmap
 
-Stage: 0.4.15
+Stage: 0.4.16
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -36,7 +36,7 @@ Design of repositories and nodes: [docs/NODES.md](docs/NODES.md). Also in [Ру�
 ## Repository mode
 - [x] `warp repo init` and `warp publish` instead of an external script
 - [x] Release notes when publishing a version (`warp publish --notes`), stored in the signed index (and shown in `warp info` / `warp upgrade`)
-- [ ] Split keys: root (offline), index and online
+- [x] Split keys: root (offline), index and online: `warp repo init --split-keys` keeps the root key off the host and it signs only `keys.json`; the client checks root → `keys.json` → `index.json`, refuses a forged, expired or rolled-back `keys_version`, and `warp repo rotate-index-key` replaces a leaked index key
 
 ## Node mode
 - [ ] Node certificates with an expiry date, signed by the repository

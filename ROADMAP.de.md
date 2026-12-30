@@ -1,6 +1,6 @@
 # WARP-Roadmap
 
-Stand: 0.4.15
+Stand: 0.4.16
 
 Auch auf [English](ROADMAP.md) und [Русский](ROADMAP.ru.md).
 
@@ -38,7 +38,7 @@ Entwurf für Repositorys und Knoten: [docs/NODES.de.md](docs/NODES.de.md).
 ## Repository-Modus
 - [x] `warp repo init` und `warp publish` statt eines externen Skripts
 - [x] Release-Hinweise beim Veröffentlichen einer Version (`warp publish --notes`), im signierten Index gespeichert (und angezeigt in `warp info` / `warp upgrade`)
-- [ ] Getrennte Schlüssel: Root (offline), Index und Online
+- [x] Getrennte Schlüssel: Root (offline), Index und Online: `warp repo init --split-keys` lässt den Root-Schlüssel außerhalb des Hosts und er signiert nur `keys.json`; der Client prüft Root → `keys.json` → `index.json`, lehnt eine gefälschte, abgelaufene oder zurückgerollte `keys_version` ab, und `warp repo rotate-index-key` ersetzt einen geleakten Index-Schlüssel
 
 ## Knoten-Modus
 - [ ] Knotenzertifikate mit Ablaufdatum, vom Repository signiert

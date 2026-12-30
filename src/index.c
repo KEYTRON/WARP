@@ -105,6 +105,197 @@ static int check_freshness(const warp_repo_t *r, const char *data, long long *ve
     return WARP_OK;
 }
 
+/* ── split keys (0.4.16) ────────────────────────────────────────
+ * A repository may keep its root key offline. The key the client pins
+ * (`repo->pubkey`) then signs only `keys.json`, a small document that names
+ * the key allowed to sign `index.json` (and an optional online key for node
+ * and tracker metadata). Verifying an index therefore has two paths:
+ *
+ *   1. the pinned key signed the index itself — every repository published
+ *      before 0.4.16, and still the fast path;
+ *   2. the pinned key signed `keys.json` and `keys.json` names the index key.
+ *
+ * Both signatures are checked, `keys.json` must not be expired and its
+ * `keys_version` must never go back, so a stolen index key is replaced with a
+ * new `keys.json` without ever bringing the root key online. The verified
+ * `keys_version` and the delegation document are cached next to the index,
+ * exactly like `index_version`. */
+
+/* The split-key fields of <repo>/keys.json, after both checks pass. */
+typedef struct {
+    uint8_t   index_pub[32];
+    uint8_t   online_pub[32];
+    int       has_online;
+    long long keys_version;
+    long long expires;
+} warp_keys_doc_t;
+
+static void keys_cache_paths(const warp_repo_t *r, char *json, size_t json_cap,
+                             char *sig, size_t sig_cap, char *version, size_t ver_cap) {
+    char dir[512];
+    repo_cache_dir(r, dir, sizeof(dir));
+    if (json && json_cap) snprintf(json, json_cap, "%s/keys.json", dir);
+    if (sig && sig_cap)   snprintf(sig, sig_cap, "%s/keys.json.sig", dir);
+    if (version && ver_cap) snprintf(version, ver_cap, "%s/keys_version", dir);
+}
+
+static long long last_seen_keys_version(const warp_repo_t *r) {
+    char path[600];
+    keys_cache_paths(r, NULL, 0, NULL, 0, path, sizeof(path));
+    size_t len;
+    char *s = read_file(path, &len);
+    if (!s) return 0;
+    long long v = strtoll(s, NULL, 10);
+    free(s);
+    return v > 0 ? v : 0;
+}
+
+static void store_keys_version(const warp_repo_t *r, long long v) {
+    char path[600], buf[32];
+    keys_cache_paths(r, NULL, 0, NULL, 0, path, sizeof(path));
+    snprintf(buf, sizeof(buf), "%lld\n", v);
+    write_file(path, buf);
+}
+
+/* Is this (already signature-verified) keys.json usable? Refuses an unknown
+ * schema, an expired document, a missing or rolled-back keys_version and an
+ * index key that is not a 32-byte Ed25519 public key. */
+static int keys_doc_check(const warp_repo_t *r, const char *data, warp_keys_doc_t *out) {
+    memset(out, 0, sizeof(*out));
+    json_t *root = json_parse(data);
+    if (!root || root->type != JSON_OBJECT) {
+        json_free(root);
+        warp_err("[%s] keys.json is not a JSON object — refusing it", r->name);
+        return WARP_ERR_JSON;
+    }
+    long long schema   = json_i64(root, "schema");
+    long long expires  = json_i64(root, "expires");
+    long long version  = json_i64(root, "keys_version");
+    char index_hex[WARP_SHA256_HEX] = "", online_hex[WARP_SHA256_HEX] = "";
+    snprintf(index_hex,  sizeof(index_hex),  "%s", json_str(root, "index_pubkey",  ""));
+    snprintf(online_hex, sizeof(online_hex), "%s", json_str(root, "online_pubkey", ""));
+    json_free(root);
+
+    if (schema != 1) {
+        warp_err("[%s] keys.json schema %lld is not supported (this warp knows schema 1) — refusing it",
+                 r->name, schema);
+        return WARP_ERR_SIG;
+    }
+    if (expires > 0) {
+        time_t now = time(NULL);
+        if (now > 1577836800 && (long long)now > expires) {
+            warp_err("[%s] keys.json expired (expires %lld, now %lld) — refusing it",
+                     r->name, expires, (long long)now);
+            return WARP_ERR_SIG;
+        }
+    } else {
+        warp_err("[%s] keys.json has no expiry date — refusing it", r->name);
+        return WARP_ERR_SIG;
+    }
+    if (version <= 0) {
+        warp_err("[%s] keys.json carries no keys_version — refusing it", r->name);
+        return WARP_ERR_SIG;
+    }
+    long long last = last_seen_keys_version(r);
+    if (version < last) {
+        warp_err("[%s] key rollback refused: keys_version %lld < last seen %lld",
+                 r->name, version, last);
+        return WARP_ERR_SIG;
+    }
+    size_t klen = 0;
+    if (warp_hex_decode(index_hex, out->index_pub, 32, &klen) != WARP_OK || klen != 32) {
+        warp_err("[%s] keys.json index_pubkey is not 64 hex characters — refusing it", r->name);
+        return WARP_ERR_SIG;
+    }
+    int zeroes = 1;
+    for (int i = 0; i < 32; i++) if (out->index_pub[i]) { zeroes = 0; break; }
+    if (zeroes) {
+        warp_err("[%s] keys.json names a zeroed index key — refusing it", r->name);
+        return WARP_ERR_SIG;
+    }
+    /* The online key is only recorded: nodes arrive in a later stage, and the
+     * root signature already covers whatever it says. */
+    if (online_hex[0] &&
+        warp_hex_decode(online_hex, out->online_pub, 32, &klen) == WARP_OK && klen == 32)
+        out->has_online = 1;
+    out->keys_version = version;
+    out->expires      = expires;
+    return WARP_OK;
+}
+
+/* The chain, for one mirror: keys.json and keys.json.sig from that very
+ * mirror (never mixed with another one), the document verified with the pinned
+ * root key, then the index signature verified with the index key it names.
+ * WARP_ERR_NOENT means the mirror publishes no delegation document at all. */
+static int fetch_keys_chain(const warp_repo_t *r, int mirror,
+                            const char *data, const char *sig,
+                            char **keys_out, char **keys_sig_out, long long *version_out) {
+    char url[WARP_MAX_URL + 32];
+    *keys_out = NULL;
+    *keys_sig_out = NULL;
+    *version_out = 0;
+
+    snprintf(url, sizeof(url), "%s/keys.json", r->mirrors[mirror]);
+    char *kdata = warp_download_str(url);
+    if (!kdata) return WARP_ERR_NOENT;
+    snprintf(url, sizeof(url), "%s/keys.json.sig", r->mirrors[mirror]);
+    char *ksig = warp_download_str(url);
+    if (!ksig || !*ksig) { free(ksig); free(kdata); return WARP_ERR_NOENT; }
+    trim_sig(ksig);
+
+    if (warp_verify_sig_with_key(kdata, ksig, r->pubkey) != WARP_OK) {
+        warp_err("[%s] Mirror %d: keys.json signature does not verify against the pinned root key — refusing it",
+                 r->name, mirror + 1);
+        free(ksig);
+        free(kdata);
+        return WARP_ERR_SIG;
+    }
+    warp_keys_doc_t doc;
+    int rc = keys_doc_check(r, kdata, &doc);
+    if (rc != WARP_OK) { free(ksig); free(kdata); return rc; }
+
+    if (warp_verify_sig_with_key(data, sig, doc.index_pub) != WARP_OK) {
+        warp_err("[%s] Mirror %d: index signature does not verify against the index key in keys.json (revoked or tampered) — refusing it",
+                 r->name, mirror + 1);
+        free(ksig);
+        free(kdata);
+        return WARP_ERR_SIG;
+    }
+    *keys_out     = kdata;
+    *keys_sig_out = ksig;
+    *version_out  = doc.keys_version;
+    return WARP_OK;
+}
+
+/* The cached pair: the pinned key first, then the cached keys.json. Used when
+ * an index already on disk is re-checked (`warp search` without a refresh). */
+static int cached_index_ok(const warp_repo_t *r, const char *data, const char *sig) {
+    if (warp_verify_sig_with_key(data, sig, r->pubkey) == WARP_OK) return WARP_OK;
+
+    char json_path[600], sig_path[600];
+    keys_cache_paths(r, json_path, sizeof(json_path), sig_path, sizeof(sig_path), NULL, 0);
+    size_t n = 0;
+    char *kdata = read_file(json_path, &n);
+    char *ksig  = kdata ? read_file(sig_path, &n) : NULL;
+    if (!kdata || !ksig) { free(kdata); free(ksig); return WARP_ERR_SIG; }
+    trim_sig(ksig);
+
+    int rc = WARP_ERR_SIG;
+    if (warp_verify_sig_with_key(kdata, ksig, r->pubkey) != WARP_OK) {
+        warp_err("[%s] Cached keys.json is not signed by the pinned root key — refusing the cached index", r->name);
+    } else {
+        warp_keys_doc_t doc;
+        rc = keys_doc_check(r, kdata, &doc);
+        if (rc == WARP_OK && warp_verify_sig_with_key(data, sig, doc.index_pub) != WARP_OK) {
+            warp_err("[%s] Cached index is not signed by the index key in keys.json — refusing it", r->name);
+            rc = WARP_ERR_SIG;
+        }
+    }
+    free(kdata);
+    free(ksig);
+    return rc;
+}
+
 /* Fetch index.json and its detached index.json.sig from the same mirror
  * and verify the pair in memory before anything touches the cache. A
  * mirror that is stale, unsigned or tampered is skipped for the next
@@ -130,18 +321,32 @@ static int fetch_and_cache(const warp_repo_t *r) {
             continue;
         }
         trim_sig(sig);
+        /* Fast path: the pinned key signed the index itself. Only when that
+         * fails is the keys.json chain tried, on this same mirror. */
+        char *keys_data = NULL, *keys_sig = NULL;
+        long long keys_version = 0;
         if (warp_verify_sig_with_key(data, sig, r->pubkey) != WARP_OK) {
-            warp_warn("[%s] Mirror %d: index signature does not verify (stale or tampered) — skipping it", r->name, i + 1);
-            free(data);
-            free(sig);
-            saw_unverified = 1;
-            continue;
+            int krc = fetch_keys_chain(r, i, data, sig, &keys_data, &keys_sig, &keys_version);
+            if (krc == WARP_ERR_NOENT) {
+                warp_warn("[%s] Mirror %d: index signature does not verify (stale or tampered) and it serves no keys.json — skipping it",
+                          r->name, i + 1);
+            }
+            if (krc != WARP_OK) {
+                free(keys_data);
+                free(keys_sig);
+                free(data);
+                free(sig);
+                saw_unverified = 1;
+                continue;
+            }
         }
 
         /* Signature is good; freshness is the next gate: an expired index or one
          * older than the last seen version never reaches the cache. */
         long long version = 0;
         if (check_freshness(r, data, &version) != WARP_OK) {
+            free(keys_data);
+            free(keys_sig);
             free(data);
             free(sig);
             saw_unverified = 1;
@@ -149,26 +354,48 @@ static int fetch_and_cache(const warp_repo_t *r) {
         }
 
         char dir[512], idx_path[600], sig_path[600];
+        char keys_json_path[600], keys_sig_path[600];
         repo_cache_dir(r, dir, sizeof(dir));
         cache_paths(r, idx_path, sizeof(idx_path), sig_path, sizeof(sig_path));
+        keys_cache_paths(r, keys_json_path, sizeof(keys_json_path),
+                            keys_sig_path, sizeof(keys_sig_path), NULL, 0);
         if (mkdirs(dir, 0755) != WARP_OK) {
             warp_err("Failed to create %s (Permission denied?)", dir);
+            free(keys_data);
+            free(keys_sig);
             free(data);
             free(sig);
             return WARP_ERR_IO;
         }
-        /* Signature first: a crash between the two writes must never
-         * leave a new index next to the previous index's signature. */
-        remove(sig_path);
-        int rc = write_file(idx_path, data);
-        if (rc == WARP_OK) rc = write_file(sig_path, sig);
+        /* The delegation document lands first. A crash between the writes must
+         * never leave a new index next to a keys.json that does not name its
+         * signing key: the cached pair would then fail to verify and be
+         * refused until the next update. Same for the index and its signature:
+         * the signature is removed before the index it belongs to is replaced. */
+        int rc = WARP_OK;
+        if (keys_data) {
+            remove(keys_sig_path);
+            rc = write_file(keys_json_path, keys_data);
+            if (rc == WARP_OK) rc = write_file(keys_sig_path, keys_sig);
+        }
+        if (rc == WARP_OK) {
+            remove(sig_path);
+            rc = write_file(idx_path, data);
+            if (rc == WARP_OK) rc = write_file(sig_path, sig);
+        }
+        free(keys_data);
+        free(keys_sig);
         free(data);
         free(sig);
         if (rc != WARP_OK) {
+            /* Never leave a half-written pair behind. */
+            remove(sig_path);
+            remove(keys_sig_path);
             warp_err("Failed to write %s (Permission denied?). Run with sudo!", idx_path);
             return WARP_ERR_IO;
         }
         if (version > 0) store_version(r, version);
+        if (keys_version > 0) store_keys_version(r, keys_version);
         return WARP_OK;
     }
 
@@ -333,7 +560,7 @@ static int parse_repo(warp_repo_t *r, warp_index_t *idx) {
     size_t sig_len = 0;
     char *sig = read_file(sig_path, &sig_len);
     if (sig) trim_sig(sig);
-    if (!sig || !*sig || warp_verify_sig_with_key(data, sig, r->pubkey) != WARP_OK) {
+    if (!sig || !*sig || cached_index_ok(r, data, sig) != WARP_OK) {
         warp_err("[%s] Cached index has no valid signature — refusing to trust it", r->name);
         free(sig);
         free(data);
