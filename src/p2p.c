@@ -337,6 +337,303 @@ int p2p_load_peers(warp_peer_list_t *out, const char *list_url) {
 }
 
 /* ══════════════════════════════════════════════════════════════
+ *  warp probe — which nodes answer, how fast, what they hold and
+ *  whether they can prove who they are. Reads GET /health and,
+ *  when the node reports one, GET /cert. Installs nothing.
+ * ══════════════════════════════════════════════════════════════ */
+
+typedef struct {
+    char  *body;
+    size_t len, cap;
+} probe_buf_t;
+
+static size_t probe_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    probe_buf_t *b = userdata;
+    size_t n = size * nmemb;
+    if (b->len + n + 1 > b->cap) {
+        size_t cap = b->cap ? b->cap : 512;
+        while (cap < b->len + n + 1) cap *= 2;
+        char *grown = realloc(b->body, cap);
+        if (!grown) return 0;               /* libcurl reports a write error */
+        b->body = grown;
+        b->cap  = cap;
+    }
+    memcpy(b->body + b->len, ptr, n);
+    b->len += n;
+    b->body[b->len] = '\0';
+    return n;
+}
+
+/* One short GET. Returns the HTTP status (0 = no answer at all); *body gets the
+ * payload, malloc'd and NUL-terminated, or NULL when nothing arrived. */
+static long probe_get(const char *url, int timeout_s, char **body) {
+    *body = NULL;
+    CURL *curl = curl_easy_init();
+    if (!curl) return 0;
+
+    probe_buf_t b = {0};
+    curl_easy_setopt(curl, CURLOPT_URL,            url);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,  probe_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA,      &b);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT,      "warp/" WARP_VERSION);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL,       1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, (long)timeout_s);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT,        (long)timeout_s);
+    if (warp_ca_bundle()) curl_easy_setopt(curl, CURLOPT_CAINFO, warp_ca_bundle());
+
+    CURLcode res = curl_easy_perform(curl);
+    long code = 0;
+    if (res == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
+    curl_easy_cleanup(curl);
+
+    if (res != CURLE_OK) { free(b.body); return 0; }
+    *body = b.body ? b.body : strdup("");
+    return code;
+}
+
+/* "http://a:7777, http://b:7777" — the same list WARP_PEERS takes, also for
+ * --peers. A trailing slash goes: "<peer>/health" adds its own. */
+static int probe_parse_peers(const char *s, warp_peer_list_t *out) {
+    if (!s) return 0;
+    while (*s && out->count < WARP_PEERS_MAX) {
+        while (*s == ',' || *s == ' ' || *s == '\t') s++;
+        const char *start = s;
+        while (*s && *s != ',' && *s != ' ' && *s != '\t') s++;
+
+        size_t n = (size_t)(s - start);
+        if (n >= WARP_PEER_URL_MAX) n = WARP_PEER_URL_MAX - 1;
+        char *dst = out->peers[out->count].url;
+        memcpy(dst, start, n);
+        dst[n] = '\0';
+        while (n > 0 && dst[n - 1] == '/') dst[--n] = '\0';
+        if (n == 0) continue;
+        out->count++;
+    }
+    return out->count;
+}
+
+static long long probe_now_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (long long)ts.tv_sec * 1000 + (long long)(ts.tv_nsec / 1000000);
+}
+
+#define PROBE_NODE_ID_MAX 96
+#define PROBE_VER_MAX     48
+
+typedef struct {
+    char url[WARP_PEER_URL_MAX];
+    int  up;                     /* /health answered 200 with a WARP status */
+    long latency_ms;
+    char version[PROBE_VER_MAX];
+    long served;
+    long packages;
+    int  cert;                   /* the node says it has a certificate */
+    int  cert_ok;                /* /cert answered 200 */
+    char node_id[PROBE_NODE_ID_MAX];
+    char serial[32];
+    long long expires;
+} probe_node_t;
+
+static void probe_one(probe_node_t *n, int timeout_s) {
+    char url[WARP_PEER_URL_MAX + 32];
+    char *body = NULL;
+
+    snprintf(url, sizeof(url), "%s/health", n->url);
+    long long t0   = probe_now_ms();
+    long       code = probe_get(url, timeout_s, &body);
+    long long t1   = probe_now_ms();
+
+    /* 200 alone is not an answer: a web server that happens to sit on the port
+     * must not read as a node. The status field is what makes it one. */
+    if (code == 200 && body) {
+        json_t *j = json_parse(body);
+        if (j && json_get(j, "status")) {
+            n->up         = 1;
+            n->latency_ms = (long)(t1 - t0);
+            snprintf(n->version, sizeof(n->version), "%s", json_str(j, "version", ""));
+            n->served     = (long)json_num(j, "served",   0);
+            n->packages   = (long)json_num(j, "packages", 0);
+            n->cert       = json_num(j, "cert", 0) != 0;
+        }
+        json_free(j);
+    }
+    free(body);
+    body = NULL;
+
+    if (!n->up || !n->cert) return;
+
+    /* The node claims a certificate: ask for it and see whether one is really
+     * there. A claim without the file behind it is worth knowing about. */
+    snprintf(url, sizeof(url), "%s/cert", n->url);
+    code = probe_get(url, timeout_s, &body);
+    n->cert_ok = (code == 200);
+    if (n->cert_ok && body) {
+        json_t *j = json_parse(body);
+        if (j) {
+            snprintf(n->node_id, sizeof(n->node_id), "%s", json_str(j, "node_id", ""));
+            double serial = json_num(j, "serial", 0);
+            if (serial > 0) snprintf(n->serial, sizeof(n->serial), "%.0f", serial);
+            n->expires = (long long)json_num(j, "expires", 0);
+            json_free(j);
+        }
+    }
+    free(body);
+}
+
+/* yes (node_id) / yes / no / - : what the cert column says */
+static const char *probe_cert_text(const probe_node_t *n, char *buf, size_t cap) {
+    if (!n->up)                  snprintf(buf, cap, "-");
+    else if (!n->cert)           snprintf(buf, cap, "no");
+    else if (!n->cert_ok)        snprintf(buf, cap, "yes (no answer)");
+    else if (n->node_id[0])      snprintf(buf, cap, "yes (%s)", n->node_id);
+    else                         snprintf(buf, cap, "yes");
+    return buf;
+}
+
+static void probe_table_header(int count, int timeout_s) {
+    printf("\n  " WARP_BOLD "Node probe" WARP_RESET " — %d peer(s), timeout %ds\n\n", count, timeout_s);
+    printf("  %-34s  %-6s  %8s  %-8s  %5s  %s\n",
+           "URL", "STATUS", "LATENCY", "VERSION", "PKGS", "CERT");
+}
+
+static void probe_table_row(const probe_node_t *n) {
+    char lat[16], pkgs[16], cert[PROBE_NODE_ID_MAX + 32];
+    if (n->up) {
+        snprintf(lat,  sizeof(lat),  "%ld ms", n->latency_ms);
+        snprintf(pkgs, sizeof(pkgs), "%ld",     n->packages);
+    } else {
+        snprintf(lat,  sizeof(lat),  "-");
+        snprintf(pkgs, sizeof(pkgs), "-");
+    }
+    printf("  %-34s  %-6s  %8s  %-8s  %5s  %s\n",
+           n->url, n->up ? "UP" : "DOWN", lat,
+           n->up && n->version[0] ? n->version : "-", pkgs,
+           probe_cert_text(n, cert, sizeof(cert)));
+}
+
+static void probe_json_string(const char *s) {
+    putchar('"');
+    for (const unsigned char *p = (const unsigned char *)(s ? s : ""); *p; p++) {
+        if (*p == '"' || *p == '\\') { putchar('\\'); putchar(*p); }
+        else if (*p < 0x20)          printf("\\u%04x", (unsigned)*p);
+        else                         putchar(*p);
+    }
+    putchar('"');
+}
+
+static void probe_print_json(const probe_node_t *nodes, int count, int up, int down) {
+    printf("{\"total\":%d,\"up\":%d,\"down\":%d,\"nodes\":[", count, up, down);
+    for (int i = 0; i < count; i++) {
+        const probe_node_t *n = &nodes[i];
+        printf("%s\n  {\"url\":", i ? "," : "");
+        probe_json_string(n->url);
+        printf(",\"status\":\"%s\",\"latency_ms\":", n->up ? "up" : "down");
+        if (n->up) printf("%ld", n->latency_ms); else printf("null");
+        printf(",\"version\":");
+        if (n->up) probe_json_string(n->version); else printf("null");
+        printf(",\"served\":");
+        if (n->up) printf("%ld", n->served); else printf("null");
+        printf(",\"packages\":");
+        if (n->up) printf("%ld", n->packages); else printf("null");
+        printf(",\"cert\":%s,\"cert_ok\":%s,\"node_id\":",
+               n->up && n->cert ? "true" : "false",
+               n->up && n->cert_ok ? "true" : "false");
+        if (n->cert_ok && n->node_id[0]) probe_json_string(n->node_id); else printf("null");
+        printf(",\"serial\":");
+        if (n->cert_ok && n->serial[0]) probe_json_string(n->serial); else printf("null");
+        printf(",\"expires\":");
+        if (n->cert_ok && n->expires > 0) printf("%lld", n->expires); else printf("null");
+        putchar('}');
+    }
+    printf("\n]}\n");
+}
+
+/* warp probe [--peers <url1,url2>] [--timeout <sec>] [--json]
+ * Up or down, latency, version, package count and the certificate of every
+ * node. 0 with at least one node up, non-zero when every one of them is down. */
+int cmd_probe(int argc, char **argv) {
+    const char *peers_arg = NULL;
+    int timeout_s = 3, as_json = 0;
+
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--peers") == 0 && i + 1 < argc) {
+            peers_arg = argv[++i];
+        } else if (strncmp(argv[i], "--peers=", 8) == 0) {
+            peers_arg = argv[i] + 8;
+        } else if (strcmp(argv[i], "--timeout") == 0 && i + 1 < argc) {
+            timeout_s = atoi(argv[++i]);
+        } else if (strncmp(argv[i], "--timeout=", 10) == 0) {
+            timeout_s = atoi(argv[i] + 10);
+        } else if (strcmp(argv[i], "--json") == 0) {
+            as_json = 1;
+        } else if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
+            printf("  warp probe [--peers <url1,url2>] [--timeout <sec>] [--json]\n"
+                   "    Asks every node for /health and /cert: up or down, latency,\n"
+                   "    version, packages, certificate. Exits 0 when at least one is up.\n");
+            return 0;
+        } else if (argv[i][0] == '-') {
+            warp_err("Unknown option: %s", argv[i]);
+            return 1;
+        }
+    }
+    if (timeout_s <= 0) { warp_err("--timeout takes a number of seconds (e.g. 3)"); return 1; }
+
+    warp_peer_list_t peers;
+    memset(&peers, 0, sizeof(peers));
+
+    /* Named by hand first: --peers, then WARP_PEERS. Only when neither says
+     * anything do the repositories' trackers come in, as install sees them. */
+    if (peers_arg) {
+        probe_parse_peers(peers_arg, &peers);
+    } else if (getenv("WARP_PEERS")) {
+        probe_parse_peers(getenv("WARP_PEERS"), &peers);
+    } else if (!getenv("WARP_NO_P2P")) {
+        char tracker[WARP_MAX_URL] = "";
+        warp_index_t idx;
+        if (index_load(&idx, 0) == WARP_OK) {
+            for (int i = 0; i < idx.repo_count && !tracker[0]; i++) {
+                const warp_repo_t *r = &idx.repos[i];
+                if (!r->enabled) continue;
+                if (r->peer_list_url[0]) snprintf(tracker, sizeof(tracker), "%s", r->peer_list_url);
+                else if (r->builtin)     snprintf(tracker, sizeof(tracker), "%s", WARP_TRACKER_URL "/peers");
+            }
+            index_free(&idx);
+        }
+        p2p_load_peers(&peers, tracker[0] ? tracker : NULL);
+    }
+
+    if (peers.count == 0) {
+        if (as_json) printf("{\"total\":0,\"up\":0,\"down\":0,\"nodes\":[]}\n");
+        warp_warn("No peers to probe — name them with --peers <url1,url2> or WARP_PEERS");
+        return 1;
+    }
+
+    probe_node_t *nodes = calloc((size_t)peers.count, sizeof(*nodes));
+    if (!nodes) { warp_err("Out of memory"); return 1; }
+
+    int up = 0, down = 0;
+    if (!as_json) probe_table_header(peers.count, timeout_s);
+    for (int i = 0; i < peers.count; i++) {
+        snprintf(nodes[i].url, sizeof(nodes[i].url), "%s", peers.peers[i].url);
+        probe_one(&nodes[i], timeout_s);
+        if (nodes[i].up) up++; else down++;
+        if (!as_json) probe_table_row(&nodes[i]);
+    }
+
+    if (as_json) {
+        probe_print_json(nodes, peers.count, up, down);
+    } else {
+        printf("\n  %d up, %d down\n", up, down);
+        if (up == 0) warp_warn("No node answered");
+    }
+
+    free(nodes);
+    return up > 0 ? 0 : 1;
+}
+
+/* ══════════════════════════════════════════════════════════════
  *  P2P download — walk every peer until one serves the right bytes
  * ══════════════════════════════════════════════════════════════ */
 

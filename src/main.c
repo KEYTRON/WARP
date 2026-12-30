@@ -84,6 +84,7 @@ static void print_help(void) {
         "      --what               Show exactly what anonymous statistics contain\n"
         "      --consent|--no-stats Agree to / stop sending anonymous statistics (default: off)\n"
         "      --reset-id           New random anonymous node id\n\n"
+        "    probe      [--peers <csv>] [--timeout <sec>] [--json]  Which nodes answer /health + /cert\n\n"
         "  " WARP_BOLD "Examples:" WARP_RESET "\n"
         "    warp search editor\n"
         "    warp install nano\n"
@@ -139,6 +140,7 @@ static const cmd_t commands[] = {
     { "export",    cmd_export    },
     { "apply",     cmd_apply     },
     { "node",      cmd_node      },
+    { "probe",     cmd_probe     },
     { NULL, NULL }
 };
 
