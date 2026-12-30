@@ -114,10 +114,10 @@ static int install_archive(const warp_pkg_entry_t *entry, const char *tmp_path) 
             warp_err("zstd archive but 'zstd' command not found in PATH");
             return WARP_ERR_IO;
         }
-        snprintf(cmd, sizeof(cmd), "zstd -dc '%s' | tar -xOf - manifest.json > '%s' 2>/dev/null",
+        snprintf(cmd, sizeof(cmd), "zstd -dc '%s' | tar -xf - -O manifest.json > '%s' 2>/dev/null",
                  tmp_path, manifest_tmp);
     } else {
-        snprintf(cmd, sizeof(cmd), "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null",
+        snprintf(cmd, sizeof(cmd), "tar -xzf '%s' -O manifest.json > '%s' 2>/dev/null",
                  tmp_path, manifest_tmp);
     }
     system(cmd);
@@ -1429,17 +1429,30 @@ int cmd_pack(int argc, char **argv) {
     }
 
     /* Create archive (tar.gz or tar.zst) */
+    char files_dir[512];
+    snprintf(files_dir, sizeof(files_dir), "%s/files", dir);
+    int has_files_dir = path_exists(files_dir);
     char cmd[1024];
     if (use_zstd) {
-        snprintf(cmd, sizeof(cmd),
-                 "tar -cf - -C %s manifest.json files/ 2>/dev/null | zstd -q -f -T0 -o %s || "
-                 "tar -cf - -C %s . | zstd -q -f -T0 -o %s",
-                 dir, out_name, dir, out_name);
+        if (has_files_dir) {
+            snprintf(cmd, sizeof(cmd),
+                     "tar -cf - -C '%s' manifest.json files/ | zstd -q -f -T0 -o '%s'",
+                     dir, out_name);
+        } else {
+            snprintf(cmd, sizeof(cmd),
+                     "tar -cf - -C '%s' . | zstd -q -f -T0 -o '%s'",
+                     dir, out_name);
+        }
     } else {
-        snprintf(cmd, sizeof(cmd),
-             "tar -czf %s -C %s manifest.json files/ 2>/dev/null || "
-             "tar -czf %s -C %s .",
-             out_name, dir, out_name, dir);
+        if (has_files_dir) {
+            snprintf(cmd, sizeof(cmd),
+                     "tar -czf '%s' -C '%s' manifest.json files/",
+                     out_name, dir);
+        } else {
+            snprintf(cmd, sizeof(cmd),
+                     "tar -czf '%s' -C '%s' .",
+                     out_name, dir);
+        }
     }
     if (system(cmd) != 0) {
         json_free(jm);
@@ -2148,9 +2161,9 @@ static char *extract_manifest(const char *archive_path) {
             remove(tmp);
             return NULL;
         }
-        snprintf(cmd, sizeof(cmd), "zstd -dc '%s' | tar -xOf - manifest.json > '%s' 2>/dev/null", archive_path, tmp);
+        snprintf(cmd, sizeof(cmd), "zstd -dc '%s' | tar -xf - -O manifest.json > '%s' 2>/dev/null", archive_path, tmp);
     } else {
-        snprintf(cmd, sizeof(cmd), "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null", archive_path, tmp);
+        snprintf(cmd, sizeof(cmd), "tar -xzf '%s' -O manifest.json > '%s' 2>/dev/null", archive_path, tmp);
     }
     if (system(cmd) != 0) { remove(tmp); return NULL; }
     size_t len = 0;

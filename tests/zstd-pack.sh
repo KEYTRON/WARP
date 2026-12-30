@@ -24,9 +24,9 @@ echo "hello" > "$TMPDIR/pkg1/files/test.txt"
 cd "$TMPDIR"
 "$WARP" pack --zstd pkg1 -o zstdpkg.warp 2>&1 | grep -q "Created: zstdpkg.warp"
 # Check magic bytes: zstd = 28 b5 2f fd
-MAGIC=$(od -x zstdpkg.warp | head -1 | awk '{print $2 $3}')
-if [ "$MAGIC" != "b528fd2f" ]; then
-    echo "FAIL: Expected zstd magic b528fd2f, got $MAGIC"
+MAGIC=$(od -An -tx1 -N4 zstdpkg.warp | tr -d ' \n')
+if [ "$MAGIC" != "28b52ffd" ]; then
+    echo "FAIL: Expected zstd magic 28b52ffd, got $MAGIC"
     exit 1
 fi
 echo "  PASS: zstd magic bytes verified (28 b5 2f fd)"
@@ -39,8 +39,8 @@ EOF
 echo "hello" > "$TMPDIR/pkg2/files/test.txt"
 "$WARP" pack pkg2 -o gzpkg.warp 2>&1 | grep -q "Created: gzpkg.warp"
 # Check magic bytes: gzip = 1f 8b
-MAGIC=$(od -x gzpkg.warp | head -1 | awk '{print $2}')
-if [ "$MAGIC" != "8b1f" ]; then
+MAGIC=$(od -An -tx1 -N2 gzpkg.warp | tr -d ' \n')
+if [ "$MAGIC" != "1f8b" ]; then
     echo "FAIL: Expected gzip magic 1f8b, got $MAGIC"
     exit 1
 fi
@@ -52,7 +52,7 @@ REPO="$TMPDIR/repo"
 REPO_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 python3 -m http.server "$REPO_PORT" --bind 127.0.0.1 --directory "$REPO" >"$TMPDIR/http.log" 2>&1 &
 HTTP_PID=$!
-trap 'kill "$HTTP_PID" 2>/dev/null; rm -rf "$TMPDIR"' EXIT INT TERM
+trap 'kill "$HTTP_PID" 2>/dev/null || true; rm -rf "$TMPDIR"' EXIT INT TERM
 sleep 1
 
 "$WARP" repo init "$REPO" --name testrepo --url "http://127.0.0.1:$REPO_PORT" 2>&1 | grep -q "Repository initialized"
@@ -68,11 +68,11 @@ PUBKEY=$(grep '^pubkey=' "$REPO/repo.conf" | cut -d= -f2)
 "$WARP" --root "$TMPDIR/root1" update 2>&1 | grep -q "Index updated"
 
 # zstd package
-"$WARP" --root "$TMPDIR/root1" --platform linux-x86_64 install zstdtest 2>&1 | grep -q "Installed: zstdtest"
+"$WARP" --root "$TMPDIR/root1" install zstdtest 2>&1 | grep -q "Installed: zstdtest"
 # Find the extracted file (path varies by OS: /var/lib/warp or /opt/warp)
 if ! find "$TMPDIR/root1" -name "test.txt" -path "*/zstdtest-*/files/*" 2>/dev/null | grep -q .; then
     echo "FAIL: zstd package files not extracted"
-    kill "$HTTP_PID" 2>/dev/null
+    kill "$HTTP_PID" 2>/dev/null || true
     exit 1
 fi
 echo "  PASS: zstd package installed and files extracted"
@@ -80,19 +80,19 @@ echo "  PASS: zstd package installed and files extracted"
 # gzip package
 "$WARP" --root "$TMPDIR/root2" repo add testrepo "http://127.0.0.1:$REPO_PORT" --pubkey "$PUBKEY" 2>&1 | grep -q "Added repository"
 "$WARP" --root "$TMPDIR/root2" update 2>&1 | grep -q "Index updated"
-"$WARP" --root "$TMPDIR/root2" --platform linux-x86_64 install gztest 2>&1 | grep -q "Installed: gztest"
+"$WARP" --root "$TMPDIR/root2" install gztest 2>&1 | grep -q "Installed: gztest"
 if ! find "$TMPDIR/root2" -name "test.txt" -path "*/gztest-*/files/*" 2>/dev/null | grep -q .; then
     echo "FAIL: gzip package files not extracted"
-    kill "$HTTP_PID" 2>/dev/null
+    kill "$HTTP_PID" 2>/dev/null || true
     exit 1
 fi
 echo "  PASS: gzip package installed and files extracted"
 
-kill "$HTTP_PID" 2>/dev/null
+kill "$HTTP_PID" 2>/dev/null || true
 
 echo "=== Test 5: warp list and warp info on zstd package ==="
-"$WARP" --root "$TMPDIR/root1" --platform linux-x86_64 list 2>&1 | grep -q "zstdtest"
-"$WARP" --root "$TMPDIR/root1" --platform linux-x86_64 info zstdtest 2>&1 | grep -q "zstdtest"
+"$WARP" --root "$TMPDIR/root1" list 2>&1 | grep -q "zstdtest"
+"$WARP" --root "$TMPDIR/root1" info zstdtest 2>&1 | grep -q "zstdtest"
 echo "  PASS: warp list and warp info work on zstd package"
 
 echo ""

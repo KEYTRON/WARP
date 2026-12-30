@@ -70,31 +70,12 @@ static int build_manifest_cmd(char *cmd_out, size_t cmd_sz,
     if (is_zstd == 1) {
         if (!has_zstd()) return -1;
         snprintf(cmd_out, cmd_sz,
-                 "zstd -dc '%s' | tar -xOf - manifest.json > '%s' 2>/dev/null",
+                 "zstd -dc '%s' | tar -xf - -O manifest.json > '%s' 2>/dev/null",
                  archive, out_file);
     } else {
         snprintf(cmd_out, cmd_sz,
-                 "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null",
+                 "tar -xzf '%s' -O manifest.json > '%s' 2>/dev/null",
                  archive, out_file);
-    }
-    return 0;
-}
-
-/* Build a tar list command.
- * Returns 0 on success, -1 if zstd archive but zstd not available. */
-static int build_list_cmd(char *cmd_out, size_t cmd_sz,
-                          const char *archive) {
-    int is_zstd = warp_is_zstd(archive);
-    if (is_zstd == -1) return -1;
-    if (is_zstd == 1) {
-        if (!has_zstd()) return -1;
-        snprintf(cmd_out, cmd_sz,
-                 "zstd -dc '%s' | tar -tf - 2>/dev/null",
-                 archive);
-    } else {
-        snprintf(cmd_out, cmd_sz,
-                 "tar -tzf '%s' 2>/dev/null",
-                 archive);
     }
     return 0;
 }
