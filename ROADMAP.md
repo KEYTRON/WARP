@@ -1,6 +1,6 @@
 # WARP roadmap
 
-Stage: 0.4.18
+Stage: 0.4.19
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -40,8 +40,8 @@ Design of repositories and nodes: [docs/NODES.md](docs/NODES.md). Also in [Ру�
 
 ## Node mode
 - [x] Node certificates with an expiry date, signed by the repository (`warp node keygen`, `warp node sign-cert`, `warp node verify-cert`, `warp node revoke` with Ed25519-signed `revoked.json`, `tests/node-certs.sh`)
-- [ ] Nodes join by agreement of both sides and sync all packages or a share of them
-- [ ] Automatic renewal, availability checks and node revocation (`GET /health`, `GET /cert`, `--cert` in `warp seed` and signed `revoked.json` done in 0.4.18; automatic renewal scheduler still to do)
+- [x] Nodes join by agreement of both sides and sync all packages or a share of them (`warp node join` signed by the node, `warp node approve` verified and certified by the repository, and `warp node sync` syncing all or `--scope`-filtered packages with index signature + SHA-256 verification, `tests/node-sync.sh`)
+- [x] Automatic renewal, availability checks and node revocation (`warp node renew --threshold-days`, `warp probe` over `GET /health` + `GET /cert` with `--json`, `--cert` in `warp seed`, and Ed25519-signed `revoked.json`, `tests/node-probe.sh` & `tests/node-sync.sh`)
 - [x] The client downloads from nodes and fails over (walks all peers with short timeouts, verifies SHA-256 on every peer download, fails over across bad/dead peers and falls back to the repository; `WARP_PEERS` override and `tests/node-failover.sh`)
 - [x] Namespace delegation to nodes (`--scope` in signed node certificates with exact package names and prefix wildcards, enforced by `warp node verify-cert --package`)
 
@@ -93,7 +93,7 @@ WARP was started there by accident (0.4.1 built from source and ran); SSH access
 - [ ] A recipe per package in a separate repository: where the version comes from, how to verify it (upstream checksum or signature), how to build it, where the license is
 - [x] `tools/watch-versions.py`: a version watcher that runs on demand or from a plain cron and needs no CI (recipes/ has one file per k1os package); the rest of the automation stays open. Was: a scheduled version watcher
 - [ ] A new version is built in CI, installed in a container and proposed as a PR with the upstream changes
-- [ ] Vulnerabilities from OSV.dev: a PR for a version with a known CVE is marked urgent
+- [x] Vulnerabilities from OSV.dev: `tools/check-osv.py` audits `recipes/k1os/*.json`, `index.json` or ad-hoc packages via OSV.dev Batch API (with `--offline-fixture`, `--json`, `--pr-label urgent-security`, marking known CVEs `URGENT` with exit code 2, `tests/osv-audit.sh`)
 - [ ] Signing the index stays with a human: automation can never ship a package on its own
 
 ## Desktop environments (2026-10-08)

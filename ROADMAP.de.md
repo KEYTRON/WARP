@@ -1,6 +1,6 @@
 # WARP-Roadmap
 
-Stand: 0.4.18
+Stand: 0.4.19
 
 Auch auf [English](ROADMAP.md) und [Русский](ROADMAP.ru.md).
 
@@ -42,8 +42,8 @@ Entwurf für Repositorys und Knoten: [docs/NODES.de.md](docs/NODES.de.md).
 
 ## Knoten-Modus
 - [x] Knotenzertifikate mit Ablaufdatum, vom Repository signiert (`warp node keygen`, `warp node sign-cert`, `warp node verify-cert`, `warp node revoke` mit Ed25519-signierter `revoked.json`, `tests/node-certs.sh`)
-- [ ] Knoten treten im beiderseitigen Einvernehmen bei und synchronisieren alle Pakete oder einen Teil davon
-- [ ] Automatische Erneuerung, Verfügbarkeitsprüfungen und Widerruf von Knoten (`GET /health`, `GET /cert`, `--cert` in `warp seed` und signierte `revoked.json` in 0.4.18 umgesetzt; automatische Erneuerung steht noch aus)
+- [x] Knoten treten im beiderseitigen Einvernehmen bei und synchronisieren alle Pakete oder einen Teil davon (`warp node join` mit Knotensignatur, `warp node approve` durch das Repository, `warp node sync` für alle oder per `--scope` gefilterte Pakete mit Index-Signatur- und SHA-256-Prüfung, `tests/node-sync.sh`)
+- [x] Automatische Erneuerung, Verfügbarkeitsprüfungen und Widerruf von Knoten (`warp node renew --threshold-days`, `warp probe` über `GET /health` + `GET /cert` mit `--json`, `--cert` in `warp seed` und Ed25519-signierte `revoked.json`, `tests/node-probe.sh` & `tests/node-sync.sh`)
 - [x] Der Client lädt von Knoten und wechselt bei Ausfall (durchläuft alle Peers mit kurzen Timeouts, prüft SHA-256 jeder Datei, wechselt bei defekten/toten Knoten und fällt auf das Repository zurück; `WARP_PEERS` und `tests/node-failover.sh`)
 - [x] Namensraum-Delegation an Knoten (`--scope` in signierten Knotenzertifikaten mit exakten Paketnamen und Präfix-Wildcards, geprüft durch `warp node verify-cert --package`)
 
@@ -95,7 +95,7 @@ WARP wurde dort versehentlich gestartet (0.4.1 aus dem Quelltext gebaut und lief
 - [ ] Ein Rezept pro Paket in einem eigenen Repository: woher die Version kommt, wie sie zu prüfen ist (Prüfsumme oder Signatur des Upstreams), wie sie gebaut wird, wo die Lizenz steht
 - [x] `tools/watch-versions.py`: ein Versionswächter, der auf Abruf oder aus einem einfachen cron läuft und keine CI braucht (unter `recipes/` eine Datei pro k1os-Paket); die restliche Automatisierung darunter bleibt offen
 - [ ] Eine neue Version wird in der CI gebaut, in einem Container installiert und als PR mit den Upstream-Änderungen vorgeschlagen
-- [ ] Schwachstellen aus OSV.dev: Ein PR für eine Version mit bekannter CVE wird als dringend markiert
+- [x] Schwachstellen aus OSV.dev: `tools/check-osv.py` prüft `recipes/k1os/*.json`, `index.json` oder einzelne Pakete über die OSV.dev Batch API (mit `--offline-fixture`, `--json`, `--pr-label urgent-security`, markiert bekannte CVEs als `URGENT` mit Exit-Code 2, `tests/osv-audit.sh`)
 - [ ] Das Signieren des Index bleibt beim Menschen: Automatisierung kann nie von sich aus ein Paket ausliefern
 
 ## Desktop-Umgebungen (2026-10-08)
