@@ -1,6 +1,6 @@
 # WARP roadmap
 
-Stage: 0.4.16
+Stage: 0.4.17
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -113,8 +113,8 @@ Any desktop environment (DDE first, then others) installed from a WARP repositor
 - [x] Optional package components: `"components"` in the manifest (name, path prefixes, default), `warp install --with/--without <part>`, the choice kept with the stored version and repeated by `warp upgrade`, shown by `warp info`
 - [x] What's new in a version: release notes in the signed index, shown by `warp upgrade` and `warp info` before upgrading and by `warp changelog <package>` afterwards (0.4.14: `warp publish --notes`, shown in `warp info` and `warp upgrade`; `warp changelog` still to do)
 - [ ] Working K1OS index mirror on GitVerse (checked 2026-11-10: GitVerse has no anonymous raw — the web `/raw/branch/...` path 404s and the public API requires a token even for public repos; `.warp` files themselves do download anonymously via git-lfs `<repo>.git/info/lfs/objects/<sha256>`). The GitLab mirror was checked the same day: works
-- [ ] zstd compression
-- [ ] Declarative system description (`system.yaml`)
+- [x] zstd compression (`warp pack --zstd` + transparent magic-byte auto-detection across gzip and zstd in `install`, `publish`, and store extraction, tested in `tests/zstd-pack.sh`)
+- [x] Declarative system description (`system.yaml`: `warp export [path]` and `warp apply [path] [--dry-run] [--prune]` with version switching, pin sync, component lists, and shorthand entries, tested in `tests/system-yaml.sh`)
 - [x] Building and running in Termux: `warp 0.4.5` builds with clang and reports `os: android`, `arch: aarch64`; `tests/crypto.sh` passes there
 - [x] K1OS/K1K as a native target: `--root` / `--platform`, platform `k1k-x86_64`, services staged into `/SVC` with a generated `MANIFEST.TXT` (0.4.12)
 - [x] WARP running natively on K1K itself (`user/c/warp` in KEYTRON/K1K: fetches signed `.warp` archives over HTTP, verifies Ed25519 + SHA-256, extracts via freestanding gzip/ustar, atomic install/upgrade/rollback on K1FS)

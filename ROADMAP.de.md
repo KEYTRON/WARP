@@ -1,6 +1,6 @@
 # WARP-Roadmap
 
-Stand: 0.4.16
+Stand: 0.4.17
 
 Auch auf [English](ROADMAP.md) und [Русский](ROADMAP.ru.md).
 
@@ -115,8 +115,8 @@ Jede Desktop-Umgebung (zuerst DDE, dann weitere) aus einem WARP-Repository insta
 - [x] Optionale Paketkomponenten: `"components"` im Manifest (Name, Pfadpräfixe, Vorgabe), `warp install --with/--without <Teil>`, die Wahl bleibt bei der gespeicherten Version und wird von `warp upgrade` wiederholt, `warp info` zeigt sie
 - [x] Was ist neu in einer Version: Release-Hinweise im signierten Index, angezeigt von `warp upgrade` und `warp info` vor dem Aktualisieren und von `warp changelog <Paket>` danach (0.4.14: `warp publish --notes`, Anzeige in `warp info` und `warp upgrade`; `warp changelog` steht noch aus)
 - [ ] Funktionierende K1OS-Index-Spiegel auf GitLab und GitVerse
-- [ ] zstd-Kompression
-- [ ] Deklarative Systembeschreibung (`system.yaml`)
+- [x] zstd-Kompression (`warp pack --zstd` + transparente Magic-Byte-Erkennung zwischen gzip und zstd bei `install`, `publish` und beim Entpacken, getestet in `tests/zstd-pack.sh`)
+- [x] Deklarative Systembeschreibung (`system.yaml`: `warp export [path]` und `warp apply [path] [--dry-run] [--prune]` mit Versionswechsel, Pin-Abgleich, Komponentenlisten und Kurzschreibweise, getestet in `tests/system-yaml.sh`)
 - [ ] Bauen und Betrieb in Termux
 - [x] K1OS/K1K als native Zielplattform: `--root` / `--platform`, Plattform `k1k-x86_64`, Dienste nach `/SVC` mit erzeugtem `MANIFEST.TXT` (0.4.12)
 - [x] WARP nativ auf K1K selbst (`user/c/warp` in KEYTRON/K1K: lädt signierte `.warp`-Archive per HTTP, prüft Ed25519 + SHA-256, entpackt per eigenständigem gzip/ustar, atomares Installieren/Upgrade/Rollback auf K1FS)
