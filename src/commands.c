@@ -18,7 +18,9 @@
  * bytes hash to entry->sha256. */
 static int fetch_archive(const warp_pkg_entry_t *entry, const warp_repo_t *repo,
                          const char *peer_list_url, const char *tmp_path) {
-    if (peer_list_url && peer_list_url[0] && !getenv("WARP_NO_P2P")) {   /* WARP_NO_P2P: a build against its own repository */
+    /* WARP_NO_P2P: a build against its own repository. WARP_PEERS names the
+     * peers itself, so it works for a repository with no tracker as well. */
+    if (!getenv("WARP_NO_P2P") && ((peer_list_url && peer_list_url[0]) || getenv("WARP_PEERS"))) {
         warp_peer_list_t peers;
         if (p2p_load_peers(&peers, peer_list_url) == WARP_OK && peers.count > 0) {
             warp_info("Found %d peer(s) — trying P2P download...", peers.count);
@@ -1067,12 +1069,19 @@ static int run_node(warp_seed_config_t *cfg, int port) {
     return (rc == WARP_OK || rc == WARP_ERR_EXIST) ? 0 : 1;
 }
 
-/* ── warp seed [--port N] ────────────────────────────────────── */
+/* ── warp seed [--port N] [--cert <cert.json>] ──────────────────── */
+
+/* Where the node's certificate lives, for GET /cert; owned by p2p.c, set here
+ * from --cert and held only for the life of this process. */
+extern char g_seed_cert_path[512];
+
 int cmd_seed(int argc, char **argv) {
     int port = 0;
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc)
             port = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--cert") == 0 && i + 1 < argc)
+            snprintf(g_seed_cert_path, sizeof(g_seed_cert_path), "%s", argv[++i]);
     }
 
     warp_seed_config_t cfg;
@@ -1099,6 +1108,9 @@ int cmd_seed(int argc, char **argv) {
 
     if (cfg.volunteer)
         warp_info("Volunteer mode is on: this node also caches rarely seeded packages");
+
+    if (g_seed_cert_path[0] && !path_exists(g_seed_cert_path))
+        warp_warn("Certificate %s is not readable — /cert will answer 404", g_seed_cert_path);
 
     if (!cfg.consent_asked && stats_ask_consent(&cfg))
         seed_config_save(&cfg);

@@ -19,6 +19,7 @@
 #include "warp.h"
 
 char g_volunteer_dir[512] = "";   /* set from the seed config; empty = <store>/volunteer */
+char g_seed_cert_path[512] = "";  /* from `warp seed --cert`; empty = the node offers no cert */
 
 /* ══════════════════════════════════════════════════════════════
  *  Size parser  "10G" / "500M" / "50K" → bytes
@@ -255,8 +256,43 @@ static int parse_peer_json(const char *json_src, warp_peer_list_t *out) {
     return WARP_OK;
 }
 
+/* Peers named by hand: WARP_PEERS=http://a:7777,http://b:7777. No tracker and
+ * no cache come into it — this is how a LAN mirror, a node the tracker has not
+ * seen yet, or a test reaches a peer. Returns the number of peers parsed. */
+static int load_env_peers(warp_peer_list_t *out) {
+    const char *p = getenv("WARP_PEERS");
+    if (!p) return 0;
+
+    while (*p && out->count < WARP_PEERS_MAX) {
+        while (*p == ',' || *p == ' ' || *p == '\t') p++;
+        const char *start = p;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t') p++;
+
+        size_t n = (size_t)(p - start);
+        if (n >= WARP_PEER_URL_MAX) n = WARP_PEER_URL_MAX - 1;
+
+        char *dst = out->peers[out->count].url;
+        memcpy(dst, start, n);
+        dst[n] = '\0';
+        /* A trailing slash would double the one the package URL adds. */
+        while (n > 0 && dst[n - 1] == '/') dst[--n] = '\0';
+        if (n == 0) continue;
+        out->count++;
+    }
+    return out->count;
+}
+
 int p2p_load_peers(warp_peer_list_t *out, const char *list_url) {
     memset(out, 0, sizeof(*out));
+
+    /* WARP_NO_P2P=1 turns every lookup off, WARP_PEERS=... overrides the tracker:
+     * a list given here is the list, and an empty one means no peers at all. */
+    if (!getenv("WARP_NO_P2P") && getenv("WARP_PEERS")) {
+        load_env_peers(out);
+        if (out->count == 0) return WARP_ERR_NET;
+        warp_info("Using %d peer(s) from WARP_PEERS", out->count);
+        return WARP_OK;
+    }
 
     /* Fall back to the compiled-in tracker's public peer list (/dashboard is admin-only) */
     if (!list_url || !list_url[0])
@@ -301,62 +337,56 @@ int p2p_load_peers(warp_peer_list_t *out, const char *list_url) {
 }
 
 /* ══════════════════════════════════════════════════════════════
- *  P2P download — try peers sequentially, fallback to direct URL
+ *  P2P download — walk every peer until one serves the right bytes
  * ══════════════════════════════════════════════════════════════ */
-
-/* libcurl callback: write to file + stream SHA256 */
-typedef struct {
-    FILE       *fp;
-    void       *sha_ctx;   /* EVP_MD_CTX* — use void* to avoid OpenSSL header here */
-    int         show_progress;
-} p2p_dl_state_t;
 
 int p2p_download(const char *pkg_name, const char *sha256_expected,
                  const char *dest_path, warp_peer_list_t *peers) {
     if (!peers || peers->count == 0) return WARP_ERR_NET;
 
-    int tries = peers->count < WARP_P2P_MAX_TRIES
-                ? peers->count : WARP_P2P_MAX_TRIES;
+    /* Every peer gets its turn: a node that is down, stalls or lies about the
+     * bytes must only cost its own slot, never the install. */
+    for (int i = 0; i < peers->count; i++) {
+        const char *base = peers->peers[i].url;
 
-    for (int i = 0; i < tries; i++) {
         /* Build peer URL: http://host:port/warp/v1/pkg/<sha256> */
         char url[WARP_PEER_URL_MAX + 128];
-        snprintf(url, sizeof(url), "%s/warp/v1/pkg/%s",
-                 peers->peers[i].url, sha256_expected);
+        snprintf(url, sizeof(url), "%s/warp/v1/pkg/%s", base, sha256_expected);
 
-        warp_info("Peer %d/%d: %s", i + 1, tries, peers->peers[i].url);
+        warp_info("Peer %d/%d: %s", i + 1, peers->count, base);
 
         /* Use a temp file so we don't clobber dest on partial download */
         char tmp[512];
         snprintf(tmp, sizeof(tmp), "%s.p2p%d", dest_path, i);
 
         /* A dead peer must not stall the install: short connect and stall limits. */
-        warp_dl_opts_t dl = { .show_progress = 1, .connect_timeout = 3, .stall_timeout = 10 };
+        warp_dl_opts_t dl = { .show_progress = 1, .connect_timeout = 3, .stall_timeout = 6 };
 
-        int rc = warp_download(url, tmp, &dl);
-        if (rc != WARP_OK) {
-            warp_warn("  Peer %d: connection failed", i + 1);
+        if (warp_download(url, tmp, &dl) != WARP_OK) {
+            warp_warn("peer %s did not answer, failing over...", base);
             remove(tmp);
             continue;
         }
 
-        /* Verify SHA256 against ground truth from GitHub index */
-        if (strcmp(dl.computed_sha256, sha256_expected) != 0) {
-            warp_warn("  Peer %d: " WARP_RED "SHA256 MISMATCH — peer may be poisoned" WARP_RESET,
-                      i + 1);
+        /* Verify against the ground truth from the signed index: a peer that
+         * answers 200 with the wrong bytes is worse than one that is down. */
+        char actual[WARP_SHA256_HEX] = "";
+        if (warp_sha256_file(tmp, actual) != WARP_OK ||
+            strcmp(actual, sha256_expected) != 0) {
+            warp_warn("peer %s served bad sha256, failing over...", base);
             warp_warn("  Expected: %.16s...", sha256_expected);
-            warp_warn("  Got:      %.16s...", dl.computed_sha256);
+            warp_warn("  Got:      %.16s...", actual);
             remove(tmp);
-            continue;  /* try next peer */
+            continue;
         }
 
-        /* Success */
-        rename(tmp, dest_path);
-        warp_ok("Verified — downloaded from peer %d/%d", i + 1, tries);
+        if (rename(tmp, dest_path) != 0) { remove(tmp); return WARP_ERR_IO; }
+        warp_ok("Verified — downloaded from peer %d/%d", i + 1, peers->count);
         return WARP_OK;
     }
 
-    return WARP_ERR_NET;   /* all peers failed */
+    warp_warn("All %d peer(s) failed", peers->count);
+    return WARP_ERR_NET;   /* all peers failed: the caller falls back to the repository */
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -496,6 +526,8 @@ int p2p_announce(const char *announce_url, const char *pkg_name,
  *
  *  GET /warp/v1/list           → JSON array of {name,sha256,size}
  *  GET /warp/v1/pkg/<sha256>   → raw .warp file bytes
+ *  GET /health                 → {status,version,served,packages,cert}
+ *  GET /cert                   → the node certificate from --cert, else 404
  * ══════════════════════════════════════════════════════════════ */
 
 /* Find package.warp in store by full sha256 — store only.
@@ -546,8 +578,11 @@ static char *find_warp_by_sha256(const char *sha256) {
     return volunteer_find_warp_by_sha256(sha256);
 }
 
-/* Build JSON list of all seedable packages (store + volunteer cache) */
-static char *build_pkg_list_json(void) {
+/* Build JSON list of all seedable packages (store + volunteer cache); the
+ * number written goes to *count_out, which /health reports. */
+static char *build_pkg_list_json(int *count_out) {
+    if (count_out) *count_out = 0;
+
     DIR *d = opendir(warp_store_at("/store"));
     if (!d) return strdup("{\"packages\":[]}");
 
@@ -558,7 +593,7 @@ static char *build_pkg_list_json(void) {
 
     pos += snprintf(buf + pos, cap - pos, "{\"packages\":[");
 
-    int first = 1;
+    int first = 1, count = 0;
     struct dirent *ent;
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
@@ -603,6 +638,7 @@ static char *build_pkg_list_json(void) {
                         "%s{\"name\":\"%s\",\"sha256\":\"%s\",\"size\":%ld}",
                         first ? "" : ",", pkg_name, sha, sz);
         first = 0;
+        count++;
         free(sha);
     }
     closedir(d);
@@ -647,10 +683,12 @@ static char *build_pkg_list_json(void) {
                             "%s{\"name\":\"%s\",\"sha256\":\"%s\",\"size\":%ld,\"volunteer\":true}",
                             first ? "" : ",", pkg_name, sha, sz);
             first = 0;
+            count++;
         }
         closedir(vd);
     }
 
+    if (count_out) *count_out = count;
     if (pos + 4 >= cap) { cap += 8; buf = realloc(buf, cap); }
     pos += snprintf(buf + pos, cap - pos, "]}");
     return buf;
@@ -671,7 +709,7 @@ static void http_header(int fd, int code, const char *ctype, long content_len) {
 }
 
 static void seed_serve_list(int fd) {
-    char *json = build_pkg_list_json();
+    char *json = build_pkg_list_json(NULL);
     if (!json) {
         http_header(fd, 500, "text/plain", 0);
         return;
@@ -680,6 +718,43 @@ static void seed_serve_list(int fd) {
     http_header(fd, 200, "application/json", len);
     write(fd, json, len);
     free(json);
+}
+
+/* GET /health — is this node up, what does it hold, does it have a cert.
+ * Answered whatever the seeding settings are: it is how a client tells a dead
+ * node from one that refuses to serve. */
+static void seed_serve_health(int fd) {
+    int packages = 0;
+    char *list = build_pkg_list_json(&packages);
+    free(list);
+
+    unsigned long long served = g_have_seed_cfg ? g_seed_cfg.served_total : 0;
+    int cert = g_seed_cert_path[0] && path_exists(g_seed_cert_path);
+
+    char body[256];
+    int len = snprintf(body, sizeof(body),
+                       "{\"status\":\"ok\",\"version\":\"%s\",\"served\":%llu,"
+                       "\"packages\":%d,\"cert\":%s}",
+                       WARP_VERSION, served, packages, cert ? "true" : "false");
+    if (len < 0) len = 0;
+    if ((size_t)len >= sizeof(body)) len = (int)sizeof(body) - 1;
+    http_header(fd, 200, "application/json", (long)len);
+    if (write(fd, body, (size_t)len) < 0) return;   /* the client is already gone */
+}
+
+/* GET /cert — the node certificate given with --cert, verbatim, so a client can
+ * check the node's identity. No file, no answer. */
+static void seed_serve_cert(int fd) {
+    size_t len = 0;
+    char *body = g_seed_cert_path[0] ? read_file(g_seed_cert_path, &len) : NULL;
+    if (!body) {
+        http_header(fd, 404, "text/plain", 9);
+        if (write(fd, "Not Found", 9) < 0) return;
+        return;
+    }
+    http_header(fd, 200, "application/json", (long)len);
+    if (write(fd, body, len) < 0) { free(body); return; }
+    free(body);
 }
 
 static void seed_serve_pkg(int fd, const char *sha256) {
@@ -787,6 +862,10 @@ static void seed_handle_request(int fd) {
 
     if (strcmp(path, "/warp/v1/list") == 0) {
         seed_serve_list(fd);
+    } else if (strcmp(path, "/health") == 0) {
+        seed_serve_health(fd);
+    } else if (strcmp(path, "/cert") == 0) {
+        seed_serve_cert(fd);
     } else if (strncmp(path, "/warp/v1/pkg/", 13) == 0) {
         seed_serve_pkg(fd, path + 13);
     } else {
@@ -1027,6 +1106,7 @@ static int node_serve(int port) {
     warp_ok("Seeding on port %d  (Ctrl+C to stop)", port);
     warp_info("Add yourself to peers list: http://<your-ip>:%d", port);
     warp_info("Peers fetch: http://<your-ip>:%d/warp/v1/list", port);
+    warp_info("Clients check: http://<your-ip>:%d/health  (and /cert when one is given)", port);
     printf("\n");
 
     time_t last_tick = time(NULL), last_fill = last_tick;
