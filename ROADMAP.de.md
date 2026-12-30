@@ -1,6 +1,6 @@
 # WARP-Roadmap
 
-Stand: 0.4.17
+Stand: 0.4.18
 
 Auch auf [English](ROADMAP.md) und [Русский](ROADMAP.ru.md).
 
@@ -41,11 +41,11 @@ Entwurf für Repositorys und Knoten: [docs/NODES.de.md](docs/NODES.de.md).
 - [x] Getrennte Schlüssel: Root (offline), Index und Online: `warp repo init --split-keys` lässt den Root-Schlüssel außerhalb des Hosts und er signiert nur `keys.json`; der Client prüft Root → `keys.json` → `index.json`, lehnt eine gefälschte, abgelaufene oder zurückgerollte `keys_version` ab, und `warp repo rotate-index-key` ersetzt einen geleakten Index-Schlüssel
 
 ## Knoten-Modus
-- [ ] Knotenzertifikate mit Ablaufdatum, vom Repository signiert
+- [x] Knotenzertifikate mit Ablaufdatum, vom Repository signiert (`warp node keygen`, `warp node sign-cert`, `warp node verify-cert`, `warp node revoke` mit Ed25519-signierter `revoked.json`, `tests/node-certs.sh`)
 - [ ] Knoten treten im beiderseitigen Einvernehmen bei und synchronisieren alle Pakete oder einen Teil davon
-- [ ] Automatische Erneuerung, Verfügbarkeitsprüfungen und Widerruf von Knoten
-- [ ] Der Client lädt von Knoten und wechselt bei Ausfall
-- [ ] Namensraum-Delegation an Knoten (falls nötig)
+- [ ] Automatische Erneuerung, Verfügbarkeitsprüfungen und Widerruf von Knoten (`GET /health`, `GET /cert`, `--cert` in `warp seed` und signierte `revoked.json` in 0.4.18 umgesetzt; automatische Erneuerung steht noch aus)
+- [x] Der Client lädt von Knoten und wechselt bei Ausfall (durchläuft alle Peers mit kurzen Timeouts, prüft SHA-256 jeder Datei, wechselt bei defekten/toten Knoten und fällt auf das Repository zurück; `WARP_PEERS` und `tests/node-failover.sh`)
+- [x] Namensraum-Delegation an Knoten (`--scope` in signierten Knotenzertifikaten mit exakten Paketnamen und Präfix-Wildcards, geprüft durch `warp node verify-cert --package`)
 
 ## Weitere Architekturen
 Alle Pakete werden heute für x86_64 gebaut, und die Architektur steckt nur im Archivnamen.

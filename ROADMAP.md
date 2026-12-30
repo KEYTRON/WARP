@@ -1,6 +1,6 @@
 # WARP roadmap
 
-Stage: 0.4.17
+Stage: 0.4.18
 
 Stages go in order: `[x]` is done, `[ ]` is planned. The current stage is the first unfinished one.
 
@@ -39,11 +39,11 @@ Design of repositories and nodes: [docs/NODES.md](docs/NODES.md). Also in [Ру�
 - [x] Split keys: root (offline), index and online: `warp repo init --split-keys` keeps the root key off the host and it signs only `keys.json`; the client checks root → `keys.json` → `index.json`, refuses a forged, expired or rolled-back `keys_version`, and `warp repo rotate-index-key` replaces a leaked index key
 
 ## Node mode
-- [ ] Node certificates with an expiry date, signed by the repository
+- [x] Node certificates with an expiry date, signed by the repository (`warp node keygen`, `warp node sign-cert`, `warp node verify-cert`, `warp node revoke` with Ed25519-signed `revoked.json`, `tests/node-certs.sh`)
 - [ ] Nodes join by agreement of both sides and sync all packages or a share of them
-- [ ] Automatic renewal, availability checks and node revocation
-- [ ] The client downloads from nodes and fails over
-- [ ] Namespace delegation to nodes (if needed)
+- [ ] Automatic renewal, availability checks and node revocation (`GET /health`, `GET /cert`, `--cert` in `warp seed` and signed `revoked.json` done in 0.4.18; automatic renewal scheduler still to do)
+- [x] The client downloads from nodes and fails over (walks all peers with short timeouts, verifies SHA-256 on every peer download, fails over across bad/dead peers and falls back to the repository; `WARP_PEERS` override and `tests/node-failover.sh`)
+- [x] Namespace delegation to nodes (`--scope` in signed node certificates with exact package names and prefix wildcards, enforced by `warp node verify-cert --package`)
 
 ## Other architectures
 All packages are built for x86_64 today, and the architecture exists only in the archive name.

@@ -108,7 +108,7 @@ static int scope_allows_package(json_t *scope, const char *pkg) {
         if (strcmp(s, pkg) == 0) return 1;
         size_t slen = strlen(s);
         if (slen > 1 && s[slen - 1] == '*') {
-            /* prefix match: "k1os/*" matches "k1os/base" */
+            /* prefix match: e.g. "k1os/..." matches trailing wildcard */
             char *prefix = malloc(slen);
             memcpy(prefix, s, slen - 1);
             prefix[slen - 1] = '\0';
