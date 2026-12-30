@@ -75,6 +75,20 @@ def manifest_deps(archive: Path):
     return out
 
 
+def manifest_license(archive: Path):
+    """`license` from the archive's manifest.json (an SPDX expression or a name), or None."""
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            member = tar.getmember("manifest.json")
+            manifest = json.load(tar.extractfile(member))
+    except (KeyError, tarfile.TarError, json.JSONDecodeError, OSError):
+        return None
+    lic = manifest.get("license")
+    if isinstance(lic, str) and lic.strip():
+        return lic.strip()[:120]
+    return None
+
+
 def sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -202,8 +216,19 @@ def main() -> int:
                 deps = old.get(name, {}).get("deps")
             if deps:
                 entry["deps"] = deps
-            tr = translations.get(name) or old.get(name, {}).get("descriptions") or {}
-            tr = {lang: text for lang, text in tr.items() if lang != "en" and text}
+            # The license: the archive's manifest first, then what the operator wrote next to
+            # the translations (descriptions.json: {"name": {"license": "MIT", "ru": ...}}),
+            # then what the previous index already stated.
+            lic = manifest_license(first_archive)
+            meta = translations.get(name)
+            if not lic and isinstance(meta, dict):
+                lic = meta.get("license") or None
+            if not lic:
+                lic = old.get(name, {}).get("license")
+            if lic:
+                entry["license"] = lic
+            tr = (meta if isinstance(meta, dict) else None) or old.get(name, {}).get("descriptions") or {}
+            tr = {lang: text for lang, text in tr.items() if lang not in ("en", "license") and text}
             if tr and only_version is None:
                 entry["descriptions"] = tr
             if legacy:      # the top level stays the linux-x86_64 (or static) build for older clients

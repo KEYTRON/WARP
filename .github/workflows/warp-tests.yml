@@ -25,6 +25,8 @@ jobs:
 
       - name: Versions side by side
         run: sh tests/versions.sh
+      - name: License of a package
+        run: sh tests/license.sh
 
       - name: System links and dependencies
         run: sh tests/links-deps.sh

@@ -184,6 +184,7 @@ typedef struct {
     char   name[WARP_MAX_NAME];
     char   version[WARP_MAX_NAME];
     char   description[256];
+    char   license[128];       /* what the publisher states in the index (SPDX or a name), "" = not stated */
     char   sha256[WARP_SHA256_HEX];
     char   url[WARP_MAX_URL];
     size_t size;
@@ -434,6 +435,7 @@ int cmd_seed      (int argc, char **argv);
 int cmd_volunteer (int argc, char **argv);
 int cmd_stats     (int argc, char **argv);
 int cmd_versions  (int argc, char **argv);
+int cmd_license   (int argc, char **argv);
 int cmd_switch    (int argc, char **argv);
 int cmd_pin       (int argc, char **argv);
 int cmd_unpin     (int argc, char **argv);

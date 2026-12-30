@@ -780,6 +780,7 @@ int cmd_info(int argc, char **argv) {
         if (index_find(&idx, name, &entry) == WARP_OK) {
             if (!installed) printf("\n  " WARP_BOLD "%s" WARP_RESET "\n", name);
             printf("  Latest:     %s\n", entry.version);
+            if (entry.license[0]) printf("  License:    %s  (warp license %s)\n", entry.license, name);
             if (entry.no_build) {
                 printf("  Build:      none for %s (published for: %s)\n\n", warp_platform(),
                        entry.available[0] ? entry.available : "?");
@@ -1288,6 +1289,7 @@ int cmd_pack(int argc, char **argv) {
     printf("  \"%s\": {\n", pkg_name);
     printf("    \"version\": \"%s\",\n", pkg_ver);
     printf("    \"description\": \"...\",\n");
+    printf("    \"license\": \"SPDX-ID\",\n");
     printf("    \"sha256\": \"%s\",\n", sha256);
     printf("    \"size\": %ld,\n", sz);
     printf("    \"url\": \"https://github.com/KEYTRON/K1OS/releases/download/packages/%s\"\n", out_name);
@@ -1737,9 +1739,11 @@ int cmd_publish(int argc, char **argv) {
 
     char pkg_name[WARP_MAX_NAME] = "", pkg_ver[WARP_MAX_NAME] = "";
     char pkg_desc[256] = "";
+    char pkg_license[128] = "";
     snprintf(pkg_name, sizeof(pkg_name), "%s", json_str(manifest, "name", ""));
     snprintf(pkg_ver,  sizeof(pkg_ver),  "%s", json_str(manifest, "version", ""));
     snprintf(pkg_desc, sizeof(pkg_desc), "%s", json_str(manifest, "description", ""));
+    snprintf(pkg_license, sizeof(pkg_license), "%s", json_str(manifest, "license", ""));
 
     /* Platform: from the filename <name>-<ver>-<tag>.warp, else the
      * manifest, else this machine's platform. */
@@ -1874,6 +1878,11 @@ int cmd_publish(int argc, char **argv) {
         char esc[2048];
         json_escape_to(notes, esc, sizeof(esc));
         sb_printf(&sb, "      \"release_notes\": \"%s\",\n", esc);
+    }
+    if (pkg_license[0]) {
+        char esc[256];
+        json_escape_to(pkg_license, esc, sizeof(esc));
+        sb_printf(&sb, "      \"license\": \"%s\",\n", esc);
     }
     /* deps from the manifest */
     if (deps && deps->type == JSON_ARRAY && deps->v.arr.count > 0) {

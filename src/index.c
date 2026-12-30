@@ -273,6 +273,7 @@ static void parse_entry(json_t *pkg, const warp_repo_t *r, warp_pkg_entry_t *e) 
     memcpy(e->name, pkg->key, nl);
     e->versioned = at != NULL;
     strncpy(e->description, json_str(pkg, "description", ""),  sizeof(e->description)-1);
+    strncpy(e->license,     json_str(pkg, "license", ""),      sizeof(e->license)-1);
     strncpy(e->repo,        r->name,                           WARP_REPO_NAME-1);
     /* Release notes at the entry level (0.4.14); a build-level one overrides in parse_build. */
     strncpy(e->release_notes, json_str(pkg, "release_notes", ""), sizeof(e->release_notes)-1);

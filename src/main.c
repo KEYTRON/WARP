@@ -41,6 +41,7 @@ static void print_help(void) {
         "    search     <query>     Search available packages\n"
         "    rollback   <pkg>       Go one version back (repeat to go further)\n"
         "    versions   <pkg>       Installed and published versions\n"
+        "    license    <pkg>[@v]   License: stated in the index, text once installed\n"
         "    switch     <pkg> <ver> Use any installed version (no download)\n"
         "    pin|unpin  <pkg> [ver] Keep a version: 'upgrade' leaves it alone\n"
         "    run        <pkg>[@ver] [args]  Run a version without switching\n"
@@ -120,6 +121,7 @@ static const cmd_t commands[] = {
     { "volunteer", cmd_volunteer },
     { "stats",     cmd_stats     },
     { "versions",  cmd_versions  },
+    { "license",   cmd_license   },
     { "switch",    cmd_switch    },
     { "pin",       cmd_pin       },
     { "unpin",     cmd_unpin     },

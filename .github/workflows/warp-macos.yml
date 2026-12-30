@@ -31,6 +31,8 @@ jobs:
         run: sh tests/delta-roundtrip.sh
       - name: Versions side by side
         run: sh tests/versions.sh
+      - name: License of a package
+        run: sh tests/license.sh
       - name: Platforms and libc
         run: sh tests/multi-platform.sh
       - name: Node and anonymous statistics

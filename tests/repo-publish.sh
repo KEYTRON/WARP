@@ -47,7 +47,7 @@ ok "repo init: repo.conf, packages/, deltas/, keys/, signed index.json with inde
 mkpkg() {
     rm -rf "$T/pkg"
     mkdir -p "$T/pkg/files/bin"
-    printf '{"name": "%s", "version": "%s", "description": "%s", "install_bins": ["bin/%s"]}\n' \
+    printf '{"name": "%s", "version": "%s", "description": "%s", "license": "MIT", "install_bins": ["bin/%s"]}\n' \
         "$1" "$2" "$3" "$1" > "$T/pkg/manifest.json"
     printf '#!/bin/sh\necho "%s %s"\n' "$1" "$2" > "$T/pkg/files/bin/$1"
     chmod +x "$T/pkg/files/bin/$1"
@@ -63,6 +63,8 @@ mkpkg testtool 1.0 "A test tool"
     || fail "index.json.sig does not verify after v1 publish"
 [ "$(grep -o '"index_version": [0-9]*' "$T/repo/index.json" | grep -o '[0-9]*')" = "2" ] \
     || fail "index_version must be 2 after first publish"
+grep -q '"license": "MIT"' "$T/repo/index.json" \
+    || fail "the license from the manifest was not written into the index"
 grep -q '"release_notes": "Initial 1.0 release"' "$T/repo/index.json" \
     || fail "release_notes not stored for v1"
 [ -f "$T/repo/packages/testtool-1.0-$TAG.warp" ] \
@@ -106,6 +108,14 @@ echo "$info_out" | grep -q "Fixed the flux capacitor" \
 echo "$info_out" | grep -q "2.0" \
     || fail "warp info does not show version 2.0: $info_out"
 ok "client: warp info parses the published index and displays release notes"
+
+lic_out="$("$W" license testtool 2>&1 | plain)"
+echo "$lic_out" | grep -q "License (from the index)" \
+    || fail "warp license does not read the published index: $lic_out"
+echo "$lic_out" | grep -q "MIT" || fail "warp license shows no license: $lic_out"
+echo "$info_out" | grep -q "License:.*MIT" \
+    || fail "warp info does not show the license: $info_out"
+ok "client: warp license and warp info show the license the publisher stated"
 
 # ── 5. negative checks ──────────────────────────────────────────
 "$W" publish "$T/nonexistent.warp" --repo "$T/repo" >/dev/null 2>&1 \
