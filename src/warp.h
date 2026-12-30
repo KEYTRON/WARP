@@ -480,6 +480,8 @@ int cmd_repo      (int argc, char **argv);
 int cmd_publish   (int argc, char **argv);
 int cmd_delta     (int argc, char **argv);
 int cmd_delta_apply(int argc, char **argv);
+int cmd_export    (int argc, char **argv);
+int cmd_apply     (int argc, char **argv);
 
 /* ── zstd support ─────────────────────────────────────────────── */
 /* Check if a .warp archive uses zstd compression (magic bytes 0x28 0xB5 0x2F 0xFD).

@@ -49,6 +49,8 @@ static void print_help(void) {
         "    run        <pkg>[@ver] [args]  Run a version without switching\n"
         "    gc         [--keep N] [--dry-run]  Remove versions nobody uses\n"
         "    links      [pkg]       Files the active versions linked into the system\n"
+        "    export     [path]      Write the installed packages as system.yaml ('-' = stdout)\n"
+        "    apply      [path] [--dry-run] [--prune]  Make the system match system.yaml\n"
         "    info       <pkg>       Show package details\n"
         "    update                 Refresh package indexes\n"
         "    repo       list|add|remove|enable|disable|init   Manage repositories\n"
@@ -133,6 +135,8 @@ static const cmd_t commands[] = {
     { "run",       cmd_run       },
     { "gc",        cmd_gc        },
     { "links",     cmd_links     },
+    { "export",    cmd_export    },
+    { "apply",     cmd_apply     },
     { NULL, NULL }
 };
 
