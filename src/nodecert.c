@@ -122,89 +122,105 @@ static int scope_allows_package(json_t *scope, const char *pkg) {
     return 0;
 }
 
-static int write_json_canonical(json_t *obj, char **out_str, size_t *out_len) {
-    /* Simple JSON writer for canonical output */
-    size_t cap = 4096;
-    char *buf = malloc(cap);
-    if (!buf) return WARP_ERR_IO;
-    size_t len = 0;
-    int error = 0;
+typedef struct {
+    char  *buf;
+    size_t len;
+    size_t cap;
+    int    error;
+} nodecert_jbuf_t;
 
-    #define APPEND(fmt, ...) do { \
-        if (error) break; \
-        int n = snprintf(buf + len, cap - len, fmt, ##__VA_ARGS__); \
-        if (n < 0 || (size_t)n >= cap - len) { \
-            cap *= 2; \
-            char *nbuf = realloc(buf, cap); \
-            if (!nbuf) { error = WARP_ERR_IO; break; } \
-            buf = nbuf; \
-            n = snprintf(buf + len, cap - len, fmt, ##__VA_ARGS__); \
-            if (n < 0 || (size_t)n >= cap - len) { error = WARP_ERR_IO; break; } \
-        } \
-        len += n; \
-    } while(0)
+static void jbuf_append_bytes(nodecert_jbuf_t *jb, const char *s, size_t n) {
+    if (jb->error || n == 0) return;
+    while (jb->len + n + 1 > jb->cap) {
+        size_t ncap = jb->cap ? jb->cap * 2 : 4096;
+        char *nbuf = realloc(jb->buf, ncap);
+        if (!nbuf) { jb->error = WARP_ERR_IO; return; }
+        jb->buf = nbuf;
+        jb->cap = ncap;
+    }
+    memcpy(jb->buf + jb->len, s, n);
+    jb->len += n;
+    jb->buf[jb->len] = '\0';
+}
 
-    void serialize(json_t *node) {
-        if (error) return;
-        if (!node) { APPEND("null"); return; }
-        switch (node->type) {
-            case JSON_NULL: APPEND("null"); break;
-            case JSON_BOOL: APPEND(node->v.b ? "true" : "false"); break;
-            case JSON_NUMBER: APPEND("%.0f", node->v.n); break;
-            case JSON_STRING:
-                APPEND("\"");
-                for (const char *p = node->v.s; *p; p++) {
-                    if (error) break;
-                    switch (*p) {
-                        case '"': APPEND("\\\""); break;
-                        case '\\': APPEND("\\\\"); break;
-                        case '\n': APPEND("\\n"); break;
-                        case '\r': APPEND("\\r"); break;
-                        case '\t': APPEND("\\t"); break;
-                        default:
-                            if ((unsigned char)*p < 0x20) {
-                                APPEND("\\u%04x", (unsigned char)*p);
-                            } else {
-                                APPEND("%c", *p);
-                            }
-                            break;
-                    }
-                }
-                APPEND("\"");
-                break;
-            case JSON_ARRAY:
-                APPEND("[");
-                for (int i = 0; i < node->v.arr.count && !error; i++) {
-                    if (i > 0) APPEND(",");
-                    serialize(node->v.arr.items[i]);
-                }
-                APPEND("]");
-                break;
-            case JSON_OBJECT:
-                APPEND("{");
-                for (int i = 0; i < node->v.arr.count && !error; i++) {
-                    json_t *item = node->v.arr.items[i];
-                    if (i > 0) APPEND(",");
-                    if (item->key) {
-                        APPEND("\"%s\":", item->key);
-                    }
-                    serialize(item);
-                }
-                APPEND("}");
-                break;
+static void jbuf_append_str(nodecert_jbuf_t *jb, const char *s) {
+    jbuf_append_bytes(jb, s, strlen(s));
+}
+
+static void nodecert_json_serialize(json_t *node, nodecert_jbuf_t *jb) {
+    if (jb->error) return;
+    if (!node) { jbuf_append_str(jb, "null"); return; }
+    switch (node->type) {
+        case JSON_NULL: jbuf_append_str(jb, "null"); break;
+        case JSON_BOOL: jbuf_append_str(jb, node->v.b ? "true" : "false"); break;
+        case JSON_NUMBER: {
+            char tmp[64];
+            int n = snprintf(tmp, sizeof(tmp), "%.0f", node->v.n);
+            if (n > 0) jbuf_append_bytes(jb, tmp, (size_t)n);
+            break;
         }
+        case JSON_STRING:
+            jbuf_append_bytes(jb, "\"", 1);
+            for (const char *p = node->v.s; *p && !jb->error; p++) {
+                switch (*p) {
+                    case '"':  jbuf_append_str(jb, "\\\""); break;
+                    case '\\': jbuf_append_str(jb, "\\\\"); break;
+                    case '\n': jbuf_append_str(jb, "\\n");  break;
+                    case '\r': jbuf_append_str(jb, "\\r");  break;
+                    case '\t': jbuf_append_str(jb, "\\t");  break;
+                    default:
+                        if ((unsigned char)*p < 0x20) {
+                            char esc[8];
+                            snprintf(esc, sizeof(esc), "\\u%04x", (unsigned char)*p);
+                            jbuf_append_str(jb, esc);
+                        } else {
+                            jbuf_append_bytes(jb, p, 1);
+                        }
+                        break;
+                }
+            }
+            jbuf_append_bytes(jb, "\"", 1);
+            break;
+        case JSON_ARRAY:
+            jbuf_append_bytes(jb, "[", 1);
+            for (int i = 0; i < node->v.arr.count && !jb->error; i++) {
+                if (i > 0) jbuf_append_bytes(jb, ",", 1);
+                nodecert_json_serialize(node->v.arr.items[i], jb);
+            }
+            jbuf_append_bytes(jb, "]", 1);
+            break;
+        case JSON_OBJECT:
+            jbuf_append_bytes(jb, "{", 1);
+            for (int i = 0; i < node->v.arr.count && !jb->error; i++) {
+                json_t *item = node->v.arr.items[i];
+                if (i > 0) jbuf_append_bytes(jb, ",", 1);
+                if (item->key) {
+                    jbuf_append_bytes(jb, "\"", 1);
+                    jbuf_append_str(jb, item->key);
+                    jbuf_append_str(jb, "\":");
+                }
+                nodecert_json_serialize(item, jb);
+            }
+            jbuf_append_bytes(jb, "}", 1);
+            break;
     }
+}
 
-    serialize(obj);
-    if (error) {
-        free(buf);
-        return error;
+static int write_json_canonical(json_t *obj, char **out_str, size_t *out_len) {
+    nodecert_jbuf_t jb = {0};
+    jb.cap = 4096;
+    jb.buf = malloc(jb.cap);
+    if (!jb.buf) return WARP_ERR_IO;
+    jb.buf[0] = '\0';
+
+    nodecert_json_serialize(obj, &jb);
+    if (jb.error) {
+        free(jb.buf);
+        return jb.error;
     }
-    *out_str = buf;
-    *out_len = len;
+    *out_str = jb.buf;
+    *out_len = jb.len;
     return WARP_OK;
-
-    #undef APPEND
 }
 
 /* ── cert schema version ── */
