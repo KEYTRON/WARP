@@ -8,6 +8,97 @@
 #include <ctype.h>
 #include "warp.h"
 
+/* ── zstd support ────────────────────────────────────────────── */
+/* Check if a .warp archive uses zstd compression by reading magic bytes.
+ * zstd magic: 0x28 0xB5 0x2F 0xFD (4 bytes)
+ * gzip magic: 0x1F 0x8B (2 bytes)
+ * Returns 1 for zstd, 0 for gzip (or unknown), -1 on error. */
+int warp_is_zstd(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    unsigned char magic[4];
+    size_t n = fread(magic, 1, 4, f);
+    fclose(f);
+    if (n < 4) return -1;
+    if (magic[0] == 0x28 && magic[1] == 0xB5 && magic[2] == 0x2F && magic[3] == 0xFD) {
+        return 1;  /* zstd */
+    }
+    if (magic[0] == 0x1F && magic[1] == 0x8B) {
+        return 0;  /* gzip */
+    }
+    return 0;  /* unknown, assume gzip for backward compat */
+}
+
+/* Check if zstd command is available in PATH. */
+static int has_zstd(void) {
+    return system("command -v zstd >/dev/null 2>&1") == 0;
+}
+
+/* Build a tar extraction command that auto-detects zstd vs gzip.
+ * dst: destination directory
+ * archive: path to .warp archive
+ * extra_args: additional tar arguments (e.g., "--strip-components=1 files/", "manifest.json", or "" for listing)
+ * cmd_out: output buffer for the command
+ * cmd_sz: size of cmd_out
+ * Returns 0 on success, -1 if zstd archive but zstd not available. */
+static int build_extract_cmd(char *cmd_out, size_t cmd_sz,
+                             const char *archive, const char *dst,
+                             const char *extra_args) {
+    int is_zstd = warp_is_zstd(archive);
+    if (is_zstd == -1) return -1;
+    if (is_zstd == 1) {
+        if (!has_zstd()) return -1;
+        /* zstd: zstd -dc <archive> | tar -xf - -C <dst> <extra_args> */
+        snprintf(cmd_out, cmd_sz,
+                 "zstd -dc '%s' | tar -xf - -C '%s' %s 2>/dev/null",
+                 archive, dst, extra_args ? extra_args : "");
+    } else {
+        /* gzip: tar -xzf <archive> -C <dst> <extra_args> */
+        snprintf(cmd_out, cmd_sz,
+                 "tar -xzf '%s' -C '%s' %s 2>/dev/null",
+                 archive, dst, extra_args ? extra_args : "");
+    }
+    return 0;
+}
+
+/* Build a tar extract-to-stdout command for manifest.json.
+ * Returns 0 on success, -1 if zstd archive but zstd not available. */
+static int build_manifest_cmd(char *cmd_out, size_t cmd_sz,
+                              const char *archive, const char *out_file) {
+    int is_zstd = warp_is_zstd(archive);
+    if (is_zstd == -1) return -1;
+    if (is_zstd == 1) {
+        if (!has_zstd()) return -1;
+        snprintf(cmd_out, cmd_sz,
+                 "zstd -dc '%s' | tar -xOf - manifest.json > '%s' 2>/dev/null",
+                 archive, out_file);
+    } else {
+        snprintf(cmd_out, cmd_sz,
+                 "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null",
+                 archive, out_file);
+    }
+    return 0;
+}
+
+/* Build a tar list command.
+ * Returns 0 on success, -1 if zstd archive but zstd not available. */
+static int build_list_cmd(char *cmd_out, size_t cmd_sz,
+                          const char *archive) {
+    int is_zstd = warp_is_zstd(archive);
+    if (is_zstd == -1) return -1;
+    if (is_zstd == 1) {
+        if (!has_zstd()) return -1;
+        snprintf(cmd_out, cmd_sz,
+                 "zstd -dc '%s' | tar -tf - 2>/dev/null",
+                 archive);
+    } else {
+        snprintf(cmd_out, cmd_sz,
+                 "tar -tzf '%s' 2>/dev/null",
+                 archive);
+    }
+    return 0;
+}
+
 /* ── helpers ─────────────────────────────────────────────────── */
 int mkdirs(const char *path, mode_t mode) {
     char tmp[512];
@@ -128,7 +219,7 @@ int store_add_ex(const warp_manifest_t *m, const char *warp_path, const char *sh
     snprintf(warp_copy, sizeof(warp_copy), "%s/package.warp", store_pkg);
     copy_file(warp_path, warp_copy);
 
-    /* Extract .warp (tar.gz) into files/ */
+    /* Extract .warp (tar.gz or tar.zst) into files/ */
     warp_info("Extracting package...");
     /* tar leaves out the paths of every component that was not wanted. The
      * paths are plain (letters, digits, . _ / + -), checked when the manifest
@@ -153,21 +244,42 @@ int store_add_ex(const warp_manifest_t *m, const char *warp_path, const char *sh
         }
     }
     char cmd[4096];
-    snprintf(cmd, sizeof(cmd),
-             "tar -xzf %.400s -C %.300s --strip-components=1%s files/ 2>/dev/null || "
-             "tar -xzf %.400s -C %.300s 2>/dev/null",
-             warp_path, files_dir, excludes, warp_path, files_dir);
-    if (system(cmd) != 0) {
-        warp_err("Extraction failed");
-        /* cleanup */
+    char extra_args[2048];
+    snprintf(extra_args, sizeof(extra_args), "--strip-components=1%s files/", excludes);
+    if (build_extract_cmd(cmd, sizeof(cmd), warp_path, files_dir, extra_args) != 0) {
+        warp_err("Extraction failed: zstd archive but 'zstd' command not found in PATH");
         snprintf(cmd, sizeof(cmd), "rm -rf %s", store_pkg);
         system(cmd);
         return WARP_ERR_IO;
     }
+    if (system(cmd) != 0) {
+        /* Fallback without --strip-components=1 for archives packed without files/ prefix */
+        if (build_extract_cmd(cmd, sizeof(cmd), warp_path, files_dir, "") != 0) {
+            warp_err("Extraction failed: zstd archive but 'zstd' command not found in PATH");
+            snprintf(cmd, sizeof(cmd), "rm -rf %s", store_pkg);
+            system(cmd);
+            return WARP_ERR_IO;
+        }
+        if (system(cmd) != 0) {
+            warp_err("Extraction failed");
+            snprintf(cmd, sizeof(cmd), "rm -rf %s", store_pkg);
+            system(cmd);
+            return WARP_ERR_IO;
+        }
+    }
 
     /* Extract manifest.json from archive */
-    snprintf(cmd, sizeof(cmd),
-             "tar -xzf %s -C %s manifest.json 2>/dev/null", warp_path, store_pkg);
+    if (build_manifest_cmd(cmd, sizeof(cmd), warp_path, "/dev/null") != 0) {
+        warp_err("Extraction failed: zstd archive but 'zstd' command not found in PATH");
+        return WARP_ERR_IO;
+    }
+    /* Need to write manifest.json to store_pkg/manifest.json */
+    char manifest_out[768];
+    snprintf(manifest_out, sizeof(manifest_out), "%s/manifest.json", store_pkg);
+    if (build_manifest_cmd(cmd, sizeof(cmd), warp_path, manifest_out) != 0) {
+        warp_err("Extraction failed: zstd archive but 'zstd' command not found in PATH");
+        return WARP_ERR_IO;
+    }
     system(cmd);
 
     /* What was left out, for the next upgrade and for warp info. */

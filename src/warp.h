@@ -481,6 +481,11 @@ int cmd_publish   (int argc, char **argv);
 int cmd_delta     (int argc, char **argv);
 int cmd_delta_apply(int argc, char **argv);
 
+/* ── zstd support ─────────────────────────────────────────────── */
+/* Check if a .warp archive uses zstd compression (magic bytes 0x28 0xB5 0x2F 0xFD).
+ * Returns 1 for zstd, 0 for gzip (or unknown), -1 on error. */
+int warp_is_zstd(const char *path);
+
 /* ── utils ───────────────────────────────────────────────────── */
 #define WARP_RED    "\033[0;31m"
 #define WARP_GREEN  "\033[0;32m"

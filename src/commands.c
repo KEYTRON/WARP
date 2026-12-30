@@ -107,8 +107,19 @@ static int install_archive(const warp_pkg_entry_t *entry, const char *tmp_path) 
     char manifest_tmp[600];
     snprintf(manifest_tmp, sizeof(manifest_tmp), WARP_TMP_DIR "/warp-%s-manifest.json", entry->name);
     char cmd[1400];
-    snprintf(cmd, sizeof(cmd), "tar -xzf %s -O manifest.json > %s 2>/dev/null",
-             tmp_path, manifest_tmp);
+    int is_zstd = warp_is_zstd(tmp_path);
+    if (is_zstd == -1) { warp_err("Cannot read archive"); return WARP_ERR_IO; }
+    if (is_zstd == 1) {
+        if (system("command -v zstd >/dev/null 2>&1") != 0) {
+            warp_err("zstd archive but 'zstd' command not found in PATH");
+            return WARP_ERR_IO;
+        }
+        snprintf(cmd, sizeof(cmd), "zstd -dc '%s' | tar -xOf - manifest.json > '%s' 2>/dev/null",
+                 tmp_path, manifest_tmp);
+    } else {
+        snprintf(cmd, sizeof(cmd), "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null",
+                 tmp_path, manifest_tmp);
+    }
     system(cmd);
 
     warp_manifest_t manifest;
@@ -1360,8 +1371,29 @@ int cmd_sha256(int argc, char **argv) {
 
 /* ── warp pack <dir> ─────────────────────────────────────────── */
 int cmd_pack(int argc, char **argv) {
-    if (argc < 1) { warp_err("Usage: warp pack <directory>"); return 1; }
-    const char *dir = argv[0];
+    int use_zstd = 0;
+    const char *dir = NULL;
+    const char *out_file = NULL;
+
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "--zstd")) {
+            use_zstd = 1;
+        } else if (!strcmp(argv[i], "-o") || !strcmp(argv[i], "--output")) {
+            if (i + 1 >= argc) { warp_err("%s needs a file path", argv[i]); return 1; }
+            out_file = argv[++i];
+        } else if (!dir) {
+            dir = argv[i];
+        } else {
+            warp_err("Usage: warp pack <directory> [--zstd] [-o <out.warp>]");
+            return 1;
+        }
+    }
+    if (!dir) { warp_err("Usage: warp pack <directory> [--zstd] [-o <out.warp>]"); return 1; }
+
+    if (use_zstd && system("command -v zstd >/dev/null 2>&1") != 0) {
+        warp_err("zstd compression requested but 'zstd' command not found in PATH");
+        return 1;
+    }
 
     if (!path_exists(dir)) {
         warp_err("Directory not found: %s", dir);
@@ -1390,14 +1422,25 @@ int cmd_pack(int argc, char **argv) {
     json_free(jm); jm = NULL;
 
     char out_name[512];
-    snprintf(out_name, sizeof(out_name), "%s-%s-%s.warp", pkg_name, pkg_ver, warp_archive_tag());
+    if (out_file) {
+        snprintf(out_name, sizeof(out_name), "%s", out_file);
+    } else {
+        snprintf(out_name, sizeof(out_name), "%s-%s-%s.warp", pkg_name, pkg_ver, warp_archive_tag());
+    }
 
-    /* Create tar.gz */
+    /* Create archive (tar.gz or tar.zst) */
     char cmd[1024];
-    snprintf(cmd, sizeof(cmd),
+    if (use_zstd) {
+        snprintf(cmd, sizeof(cmd),
+                 "tar -cf - -C %s manifest.json files/ 2>/dev/null | zstd -q -f -T0 -o %s || "
+                 "tar -cf - -C %s . | zstd -q -f -T0 -o %s",
+                 dir, out_name, dir, out_name);
+    } else {
+        snprintf(cmd, sizeof(cmd),
              "tar -czf %s -C %s manifest.json files/ 2>/dev/null || "
              "tar -czf %s -C %s .",
              out_name, dir, out_name, dir);
+    }
     if (system(cmd) != 0) {
         json_free(jm);
         warp_err("Failed to create archive");
@@ -2097,7 +2140,18 @@ static char *extract_manifest(const char *archive_path) {
     char tmp[600];
     snprintf(tmp, sizeof(tmp), WARP_TMP_DIR "/warp-publish-manifest-%d.json", (int)getpid());
     char cmd[1400];
-    snprintf(cmd, sizeof(cmd), "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null", archive_path, tmp);
+    int is_zstd = warp_is_zstd(archive_path);
+    if (is_zstd == -1) { remove(tmp); return NULL; }
+    if (is_zstd == 1) {
+        if (system("command -v zstd >/dev/null 2>&1") != 0) {
+            warp_err("zstd archive but 'zstd' command not found in PATH");
+            remove(tmp);
+            return NULL;
+        }
+        snprintf(cmd, sizeof(cmd), "zstd -dc '%s' | tar -xOf - manifest.json > '%s' 2>/dev/null", archive_path, tmp);
+    } else {
+        snprintf(cmd, sizeof(cmd), "tar -xzOf '%s' manifest.json > '%s' 2>/dev/null", archive_path, tmp);
+    }
     if (system(cmd) != 0) { remove(tmp); return NULL; }
     size_t len = 0;
     char *data = read_file(tmp, &len);
