@@ -1,0 +1,10 @@
+{
+  "name": "btop",
+  "license": "Apache-2.0",
+  "summary": "Resource monitor with a terminal UI",
+  "upstream": "https://github.com/aristocratos/btop",
+  "version": {"type": "github_latest_release", "repo": "aristocratos/btop"},
+  "source": "repack btop-x86_64-linux-musl.tbz and btop-aarch64-linux-musl.tbz; macOS from source with make (not static)",
+  "verify": "sha256 listed on the release page for each .tbz",
+  "package": "bin/btop + share/doc/btop/LICENSE + theme files from upstream"
+}

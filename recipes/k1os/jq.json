@@ -1,0 +1,10 @@
+{
+  "name": "jq",
+  "license": "MIT",
+  "summary": "Command-line JSON processor",
+  "upstream": "https://github.com/jqlang/jq",
+  "version": {"type": "github_latest_release", "repo": "jqlang/jq"},
+  "source": "repack jq-linux-amd64 (static glibc: crashes on musl and in Termux with SIGSYS; build from source with a musl toolchain for those)",
+  "verify": "sha256sum from the release notes; the release is signed with jq's GPG key",
+  "package": "bin/jq + share/doc/jq/LICENSE"
+}

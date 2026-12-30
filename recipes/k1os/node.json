@@ -1,0 +1,10 @@
+{
+  "name": "node",
+  "license": "MIT",
+  "summary": "JavaScript runtime on V8",
+  "upstream": "https://nodejs.org",
+  "version": {"type": "url_json", "url": "https://nodejs.org/dist/index.json", "path": "", "stable": true},
+  "source": "repack node-v<ver>-linux-x64.tar.gz / linux-arm64; macOS from node-v<ver>-darwin-arm64.tar.gz",
+  "verify": "SHASUMS256.txt from the same directory, signed with nodejs-release-key (release-keys/ on GitHub)",
+  "package": "bin/node, bin/npm, bin/npx + lib/node_modules + share/doc/node/LICENSE"
+}

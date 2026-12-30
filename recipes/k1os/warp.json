@@ -1,0 +1,10 @@
+{
+  "name": "warp",
+  "license": "MIT",
+  "summary": "The WARP package manager itself",
+  "upstream": "https://github.com/KEYTRON/WARP",
+  "version": {"type": "github_latest_release", "repo": "KEYTRON/WARP"},
+  "source": "built from a tag of this repository for five platforms (see tools/make-package.sh and the desk board)",
+  "verify": "signed index; the archives are built here, not downloaded",
+  "package": "bin/warp + share/doc/warp/LICENSE"
+}

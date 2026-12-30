@@ -27,6 +27,9 @@ jobs:
         run: sh tests/versions.sh
       - name: License of a package
         run: sh tests/license.sh
+              
+        - name: Version watcher (unit, no network)
+          run: python3 tests/test_watch_versions.py
 
       - name: System links and dependencies
         run: sh tests/links-deps.sh

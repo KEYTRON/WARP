@@ -91,7 +91,7 @@ WARP was started there by accident (0.4.1 built from source and ran); SSH access
 
 ## Package automation
 - [ ] A recipe per package in a separate repository: where the version comes from, how to verify it (upstream checksum or signature), how to build it, where the license is
-- [ ] A scheduled version watcher (like nvchecker / Anitya) comparing recipes with the index
+- [x] `tools/watch-versions.py`: a version watcher that runs on demand or from a plain cron and needs no CI (recipes/ has one file per k1os package); the rest of the automation stays open. Was: a scheduled version watcher
 - [ ] A new version is built in CI, installed in a container and proposed as a PR with the upstream changes
 - [ ] Vulnerabilities from OSV.dev: a PR for a version with a known CVE is marked urgent
 - [ ] Signing the index stays with a human: automation can never ship a package on its own

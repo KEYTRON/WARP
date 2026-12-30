@@ -1,0 +1,10 @@
+{
+  "name": "ripgrep",
+  "license": "MIT OR Unlicense",
+  "summary": "Fast grep over files, by Andrew Gallant",
+  "upstream": "https://github.com/BurntSushi/ripgrep",
+  "version": {"type": "github_latest_release", "repo": "BurntSushi/ripgrep"},
+  "source": "repack the upstream prebuilt tarballs: x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu, aarch64-unknown-linux-musl; macOS via Homebrew or cargo build",
+  "verify": "sha256 of each asset from the release page (.sha256 next to the tarball)",
+  "package": "bin/rg + share/doc/ripgrep/LICENSE-MIT; static musl build gets the -static platform tag"
+}

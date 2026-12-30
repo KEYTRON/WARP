@@ -1,0 +1,10 @@
+{
+  "name": "go",
+  "license": "BSD-3-Clause",
+  "summary": "The Go programming language",
+  "upstream": "https://go.dev/dl",
+  "version": {"type": "url_json", "url": "https://go.dev/dl/?mode=json", "path": "0.version"},
+  "source": "repack go<ver>.linux-amd64.tar.gz (glibc), go<ver>.linux-arm64.tar.gz; for android/macos repack the arm64 tarballs as files/lib/go with GOOS=android in go.env",
+  "verify": "sha256 from the go.dev/dl page (the JSON carries it per file)",
+  "package": "files/lib/go + bin/go, bin/gofmt symlinks; copy LICENSE from the tarball into share/doc/go"
+}

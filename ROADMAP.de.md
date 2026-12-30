@@ -93,7 +93,7 @@ WARP wurde dort versehentlich gestartet (0.4.1 aus dem Quelltext gebaut und lief
 
 ## Paketautomatisierung
 - [ ] Ein Rezept pro Paket in einem eigenen Repository: woher die Version kommt, wie sie zu prüfen ist (Prüfsumme oder Signatur des Upstreams), wie sie gebaut wird, wo die Lizenz steht
-- [ ] Ein zeitgesteuerter Versionswächter (wie nvchecker / Anitya), der Rezepte mit dem Index vergleicht
+- [x] `tools/watch-versions.py`: ein Versionswächter, der auf Abruf oder aus einem einfachen cron läuft und keine CI braucht (unter `recipes/` eine Datei pro k1os-Paket); die restliche Automatisierung darunter bleibt offen
 - [ ] Eine neue Version wird in der CI gebaut, in einem Container installiert und als PR mit den Upstream-Änderungen vorgeschlagen
 - [ ] Schwachstellen aus OSV.dev: Ein PR für eine Version mit bekannter CVE wird als dringend markiert
 - [ ] Das Signieren des Index bleibt beim Menschen: Automatisierung kann nie von sich aus ein Paket ausliefern

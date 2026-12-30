@@ -144,6 +144,9 @@ Version braucht (oder noch keine neuere), weiter funktioniert.
 warp versions tool            # im Speicher installiert und im Index veröffentlicht
 warp license tool            # die Lizenz: was der Index angibt, nach der Installation der vollständige Text
 warp changelog tool          # Release-Notizen der in der Index aufgeführten Versionen, neueste zuerst
+
+Für Repository-Betreuer: `tools/watch-versions.py` vergleicht `recipes/` mit einem Index und
+listet, was upstream eine neuere Version hat; es schaut nur zu und veröffentlicht nie (Signieren bleibt beim Menschen).
 warp install tool@1.2         # dieses Release neben dem aktuellen; es wird aktiv und festgelegt (pinned)
 warp switch tool 2.0          # jede installierte Version, ohne Download
 warp pin tool [1.2]           # `warp upgrade` lässt es in Ruhe (mit einer Version wird auch dorthin gewechselt)

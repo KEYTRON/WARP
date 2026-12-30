@@ -1,0 +1,14 @@
+{
+  "name": "rust",
+  "license": "MIT OR Apache-2.0",
+  "summary": "Rust toolchain: rustc, cargo, std",
+  "upstream": "https://www.rust-lang.org",
+  "version": {
+    "type": "url_regex",
+    "url": "https://static.rust-lang.org/dist/channel-rust-stable.toml",
+    "pattern": "\\[pkg\\.rust\\]\\nversion = \"(\\d+\\.\\d+\\.\\d+)"
+  },
+  "source": "repack the date-stamped stable tarball rust-<ver>-<date>-x86_64-unknown-linux-gnu / aarch64; macOS darwin build",
+  "verify": "the tarball name and sha256 from the stable channel manifest (.sha256 files next to it)",
+  "package": "bin/rustc, bin/cargo; LICENSE-MIT and LICENSE-APACHE into share/doc/rust"
+}

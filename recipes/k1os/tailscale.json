@@ -1,0 +1,10 @@
+{
+  "name": "tailscale",
+  "license": "BSD-3-Clause",
+  "summary": "Mesh VPN built on WireGuard",
+  "upstream": "https://github.com/tailscale/tailscale",
+  "version": {"type": "github_latest_release", "repo": "tailscale/tailscale"},
+  "source": "repack tailscale_<ver>_amd64.tgz and tailscale_<ver>_arm64.tgz (static binaries inside)",
+  "verify": "the release carries a checksums file; compare per asset",
+  "package": "bin/tailscale + bin/tailscaled + share/doc/tailscale/LICENSE (copy from the source tree: the tgz has none)"
+}
