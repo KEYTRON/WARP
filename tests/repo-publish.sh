@@ -117,6 +117,18 @@ echo "$info_out" | grep -q "License:.*MIT" \
     || fail "warp info does not show the license: $info_out"
 ok "client: warp license and warp info show the license the publisher stated"
 
+# ── 5. changelog: the notes of the versions the index lists ─────
+# warp publish replaces the latest entry, so after two publishes the index holds 2.0 only
+log_out="$("$W" changelog testtool 2>&1 | plain)"
+echo "$log_out" | grep -q "Fixed the flux capacitor" || fail "changelog lacks the v2 notes: $log_out"
+echo "$log_out" | grep -q "Now with 100% more cowbell" || fail "changelog lacks the second line of the notes: $log_out"
+echo "$log_out" | grep -q "Initial 1.0 release" && fail "changelog shows a version the index no longer lists: $log_out"
+echo "$log_out" | grep -q "latest" || fail "changelog does not mark the latest version: $log_out"
+log_out="$("$W" changelog testtool@9.9 2>&1 | plain)"; rc=$?
+[ "$rc" -eq 0 ] && echo "$log_out" | grep -q "carries no release notes for that version" || fail "changelog of a missing version: $log_out"
+"$W" changelog nosuchpackage >"$T/out" 2>&1 && fail "changelog of an unknown package must fail"
+ok "changelog: the listed version with all its lines, latest marked, missing version and unknown package reported"
+
 # ── 5. negative checks ──────────────────────────────────────────
 "$W" publish "$T/nonexistent.warp" --repo "$T/repo" >/dev/null 2>&1 \
     && fail "publish of a missing archive must fail"

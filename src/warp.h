@@ -436,6 +436,7 @@ int cmd_volunteer (int argc, char **argv);
 int cmd_stats     (int argc, char **argv);
 int cmd_versions  (int argc, char **argv);
 int cmd_license   (int argc, char **argv);
+int cmd_changelog (int argc, char **argv);
 int cmd_switch    (int argc, char **argv);
 int cmd_pin       (int argc, char **argv);
 int cmd_unpin     (int argc, char **argv);

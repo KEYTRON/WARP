@@ -42,6 +42,7 @@ mk tool 2.0 "Tool License 2.0 (Apache-2.0): see NOTICE." "Apache-2.0"
 mk bare 1.0 "" ""
 mk text 1.0 "Text-only license: the manifest says nothing." ""
 "$W" keygen "$T/priv.hex" "$T/pub.hex" >/dev/null
+printf '%s\n' '{"tool": {"release_notes": {"2.0": "Tool 2.0: Apache-2.0, faster", "1.0": "Tool 1.0: first release"}}, "text": {"release_notes": "Text 1.0: only the latest gets this"}}' > "$T/repo/descriptions.json"
 python3 "$ROOT/tools/make-index.py" "$T/repo" --base-url "http://127.0.0.1:$RP" --key "$T/priv.hex" --warp "$W" --keep-old-versions --no-deltas >/dev/null
 python3 - "$T/repo/index.json" <<'EOF'
 import json, sys
@@ -50,6 +51,10 @@ assert p["tool"]["license"] == "Apache-2.0", p["tool"]
 assert p["tool@1.0"]["license"] == "MIT", p["tool@1.0"]
 assert "license" not in p["bare"], p["bare"]
 assert "license" not in p["text"], p["text"]
+assert p["tool"]["release_notes"] == "Tool 2.0: Apache-2.0, faster", p["tool"]
+assert p["tool@1.0"]["release_notes"] == "Tool 1.0: first release", p["tool@1.0"]
+assert p["text"]["release_notes"].startswith("Text 1.0"), p["text"]
+print("ok: index carries release notes per version from descriptions.json")
 print("ok: index carries the license per version, and nothing for a package without one")
 EOF
 python3 -m http.server "$RP" --bind 127.0.0.1 --directory "$T/repo" >"$T/http.log" 2>&1 & HTTP=$!
@@ -72,6 +77,17 @@ ok "name@version shows that version only"
 out="$(plain < "$T/out")"
 [ "$rc" -ne 0 ] && echo "$out" | grep -q "neither installed nor in the index" || fail "unknown version: $out (rc=$rc)"
 ok "an unknown version is an error"
+
+# 1b. changelog: every version the index lists, newest first, the latest marked
+out="$("$W" changelog tool | plain)"
+echo "$out" | grep -q "2.0 .*latest" || fail "changelog: latest not marked: $out"
+v2="$(echo "$out" | grep -n 'Tool 2.0' | cut -d: -f1)"; v1="$(echo "$out" | grep -n 'Tool 1.0' | cut -d: -f1)"
+[ -n "$v2" ] && [ -n "$v1" ] && [ "$v2" -lt "$v1" ] || fail "changelog is not newest first: $out"
+out="$("$W" changelog tool@1.0 | plain)"
+echo "$out" | grep -q "Tool 1.0: first release" && ! echo "$out" | grep -q "Tool 2.0" || fail "changelog name@version: $out"
+"$W" changelog bare >"$T/out" 2>&1 || fail "changelog of a package without notes must succeed"
+plain < "$T/out" | grep -q "carries no release notes" || fail "changelog without notes: $(plain < "$T/out")"
+ok "changelog: versions newest first, name@version filters, a package without notes says so"
 
 # 2. the index line in warp info
 "$W" info tool | plain | grep -q "License:.*Apache-2.0.*(warp license tool)" || fail "warp info license line"

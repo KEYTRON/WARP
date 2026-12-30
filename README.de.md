@@ -143,6 +143,7 @@ Version braucht (oder noch keine neuere), weiter funktioniert.
 ```bash
 warp versions tool            # im Speicher installiert und im Index veröffentlicht
 warp license tool            # die Lizenz: was der Index angibt, nach der Installation der vollständige Text
+warp changelog tool          # Release-Notizen der in der Index aufgeführten Versionen, neueste zuerst
 warp install tool@1.2         # dieses Release neben dem aktuellen; es wird aktiv und festgelegt (pinned)
 warp switch tool 2.0          # jede installierte Version, ohne Download
 warp pin tool [1.2]           # `warp upgrade` lässt es in Ruhe (mit einer Version wird auch dorthin gewechselt)

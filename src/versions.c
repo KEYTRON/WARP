@@ -76,6 +76,80 @@ int cmd_versions(int argc, char **argv) {
     return 0;
 }
 
+/* ── warp changelog <package>[@version] ───────────────────────
+ * The release notes of every version the signed index still lists, newest
+ * first. The notes are written by the publisher (warp publish --notes) and
+ * travel inside the index, so nothing is downloaded here. */
+typedef struct {
+    char version[WARP_MAX_NAME];
+    char repo[WARP_REPO_NAME];
+    char notes[1024];
+} warp_note_t;
+
+static int notes_desc(const void *a, const void *b) {
+    return -ver_cmp(((const warp_note_t *)a)->version, ((const warp_note_t *)b)->version);
+}
+
+int cmd_changelog(int argc, char **argv) {
+    if (argc < 1) { warp_err("Usage: warp changelog <package>[@version]"); return 1; }
+    char name[WARP_MAX_NAME] = "", want[WARP_MAX_NAME] = "";
+    const char *at = strchr(argv[0], '@');
+    if (at) {
+        size_t nl = (size_t)(at - argv[0]);
+        if (nl >= sizeof(name)) nl = sizeof(name) - 1;
+        memcpy(name, argv[0], nl);
+        snprintf(want, sizeof(want), "%s", at + 1);
+    } else {
+        snprintf(name, sizeof(name), "%s", argv[0]);
+    }
+    if (!store_name_ok(name)) { warp_err("Bad package name: %s", name); return 1; }
+
+    warp_index_t idx;
+    if (index_load(&idx, 0) != WARP_OK) return 1;
+    warp_note_t *notes = calloc((size_t)idx.count + 1, sizeof(*notes));
+    if (!notes) { index_free(&idx); return 1; }
+    int n = 0, known = 0;
+    for (int i = 0; i < idx.count; i++) {
+        const warp_pkg_entry_t *e = &idx.entries[i];
+        if (strcmp(e->name, name) != 0) continue;
+        known = 1;
+        if (!e->release_notes[0]) continue;
+        if (want[0] && strcmp(e->version, want) != 0) continue;
+        strncpy(notes[n].version, e->version, sizeof(notes[n].version) - 1);
+        strncpy(notes[n].repo,    e->repo,    sizeof(notes[n].repo) - 1);
+        strncpy(notes[n].notes,   e->release_notes, sizeof(notes[n].notes) - 1);
+        n++;
+    }
+    index_free(&idx);
+    if (!known) { warp_err("Package not found: %s", name); free(notes); return 1; }
+
+    warp_installed_t inst;
+    int installed = store_is_installed(name, &inst);
+    qsort(notes, (size_t)n, sizeof(*notes), notes_desc);
+    printf("\n  " WARP_BOLD "%s" WARP_RESET "%s\n", name, want[0] ? " @" : "");
+    if (want[0]) printf("  %s\n", want);
+    if (n == 0) {
+        printf("\n  The index lists %s but carries no release notes%s.\n\n", name,
+               want[0] ? " for that version" : " for it (the publisher adds them with `warp publish --notes`)");
+    }
+    for (int i = 0; i < n; i++) {
+        printf("\n  " WARP_BOLD "%s" WARP_RESET "  [%s]", notes[i].version, notes[i].repo);
+        if (installed && strcmp(inst.version, notes[i].version) == 0) printf("  " WARP_GREEN "installed" WARP_RESET);
+        if (i == 0 && !want[0]) printf("  " WARP_YELLOW "latest" WARP_RESET);
+        printf("\n");
+        const char *p = notes[i].notes;
+        while (p && *p) {
+            const char *nl = strchr(p, '\n');
+            size_t len = nl ? (size_t)(nl - p) : strlen(p);
+            printf("    %.*s\n", (int)len, p);
+            p = nl ? nl + 1 : NULL;
+        }
+    }
+    printf("\n");
+    free(notes);
+    return 0;
+}
+
 /* ── warp switch <name> <version|id> ─────────────────────────── */
 int cmd_switch(int argc, char **argv) {
     if (argc < 2) { warp_err("Usage: warp switch <package> <version>"); return 1; }

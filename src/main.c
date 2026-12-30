@@ -42,6 +42,7 @@ static void print_help(void) {
         "    rollback   <pkg>       Go one version back (repeat to go further)\n"
         "    versions   <pkg>       Installed and published versions\n"
         "    license    <pkg>[@v]   License: stated in the index, text once installed\n"
+        "    changelog  <pkg>[@v]   Release notes of the versions in the index\n"
         "    switch     <pkg> <ver> Use any installed version (no download)\n"
         "    pin|unpin  <pkg> [ver] Keep a version: 'upgrade' leaves it alone\n"
         "    run        <pkg>[@ver] [args]  Run a version without switching\n"
@@ -122,6 +123,7 @@ static const cmd_t commands[] = {
     { "stats",     cmd_stats     },
     { "versions",  cmd_versions  },
     { "license",   cmd_license   },
+    { "changelog", cmd_changelog },
     { "switch",    cmd_switch    },
     { "pin",       cmd_pin       },
     { "unpin",     cmd_unpin     },

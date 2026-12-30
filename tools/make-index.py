@@ -227,8 +227,20 @@ def main() -> int:
                 lic = old.get(name, {}).get("license")
             if lic:
                 entry["license"] = lic
+            # Release notes, like the license: written next to the translations for one version
+            # (descriptions.json: {"name": {"release_notes": {"1.2": "..."}}}, a plain string counts
+            # for the latest release only) or carried over from the previous index.
+            notes = None
+            if isinstance(meta, dict) and meta.get("release_notes"):
+                rn = meta["release_notes"]
+                notes = rn.get(first["version"]) if isinstance(rn, dict) else (None if only_version else rn)
+            if not notes:
+                notes = old.get(name, {}).get("release_notes") if only_version is None else \
+                    old.get(f"{name}@{only_version}", {}).get("release_notes")
+            if notes:
+                entry["release_notes"] = str(notes)[:1000]
             tr = (meta if isinstance(meta, dict) else None) or old.get(name, {}).get("descriptions") or {}
-            tr = {lang: text for lang, text in tr.items() if lang not in ("en", "license") and text}
+            tr = {lang: text for lang, text in tr.items() if lang not in ("en", "license", "release_notes") and text}
             if tr and only_version is None:
                 entry["descriptions"] = tr
             if legacy:      # the top level stays the linux-x86_64 (or static) build for older clients

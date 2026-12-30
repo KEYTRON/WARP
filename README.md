@@ -140,6 +140,7 @@ older version (or not yet a newer one) keeps working.
 ```bash
 warp versions tool            # installed in the store, and published in the index
 warp license tool            # the license the index states, and the full text once installed
+warp changelog tool          # the release notes of the versions the index lists, newest first
 warp install tool@1.2         # that release, next to the current one; it becomes active and is pinned
 warp switch tool 2.0          # any installed version, no download
 warp pin tool [1.2]           # `warp upgrade` leaves it alone (a version also switches to it)
