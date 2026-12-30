@@ -348,23 +348,6 @@ ein Dienst braucht außerdem Dateien dort, wo das System sie sucht:
 Sitzungsdateien, D-Bus-Dienste, polkit-Aktionen, PAM, Init-Skripte. Das Manifest
 listet sie auf, und die aktive Version bekommt an jeder Stelle einen Symlink:
 
-### Optionale Komponenten
-
-Ein Paket kann Teile anbieten, die nicht jeder braucht: CUDA-Unterstützung auf einer
-Maschine ohne NVIDIA-Karte, Dokumentation auf einem Minimalssystem. Das Manifest listet sie:
-
-    "components": [
-      {"name": "cuda", "paths": ["lib/cuda", "share/cuda"], "default": false},
-      {"name": "docs", "paths": ["share/doc"], "default": true}
-    ]
-
-`paths` sind Präfixe innerhalb von `files/`; ein ausgeschalteter Teil wird gar nicht
-entpackt. Die Vorgaben gelten von selbst, `warp install <Paket> --with cuda --without docs`
-ändert sie (wiederholbar, auch `--with=<Teil>`). Die Wahl bleibt bei der gespeicherten
-Version, `warp upgrade` wiederholt sie, und `warp info <Paket>` listet die Teile mit ihrem
-Zustand. Ein Teil darf eine Datei aus `install_bins` abdecken: solange er aus ist, wird
-dafür kein Link angelegt.
-
 
 ```json
 "install_links": [
@@ -417,6 +400,23 @@ Sie werden als Systemkonten angelegt (`groupadd -r`, `useradd -r` mit Argumentli
 nie geändert und bei `remove` nicht gelöscht: Dateien dieser uid überleben das Paket. Namen,
 Pfade und Kommentar werden vorher geprüft; eine fehlende Zusatzgruppe wird mit Warnung
 weggelassen. Nur Linux, braucht root.
+
+### Optionale Komponenten
+
+Ein Paket kann Teile anbieten, die nicht jeder braucht: CUDA-Unterstützung auf einer
+Maschine ohne NVIDIA-Karte, Dokumentation auf einem Minimalssystem. Das Manifest listet sie:
+
+    "components": [
+      {"name": "cuda", "paths": ["lib/cuda", "share/cuda"], "default": false},
+      {"name": "docs", "paths": ["share/doc"], "default": true}
+    ]
+
+`paths` sind Präfixe innerhalb von `files/`; ein ausgeschalteter Teil wird gar nicht
+entpackt. Die Vorgaben gelten von selbst, `warp install <Paket> --with cuda --without docs`
+ändert sie (wiederholbar, auch `--with=<Teil>`). Die Wahl bleibt bei der gespeicherten
+Version, `warp upgrade` wiederholt sie, und `warp info <Paket>` listet die Teile mit ihrem
+Zustand. Ein Teil darf eine Datei aus `install_bins` abdecken: solange er aus ist, wird
+dafür kein Link angelegt.
 
 ## Indexformat
 

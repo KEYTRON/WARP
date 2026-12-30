@@ -343,23 +343,6 @@ daemon also needs files where the system looks for them: session files, D-Bus
 services, polkit actions, PAM, init scripts. The manifest lists them, and the
 active version gets a symlink at each place:
 
-### Optional components
-
-A package may offer parts that not everyone wants: CUDA support on a machine
-without an NVIDIA card, documentation on a minimal system. The manifest lists them:
-
-    "components": [
-      {"name": "cuda", "paths": ["lib/cuda", "share/cuda"], "default": false},
-      {"name": "docs", "paths": ["share/doc"], "default": true}
-    ]
-
-`paths` are prefixes inside `files/`; a part that is off is never unpacked. The
-defaults apply on their own, and `warp install <pkg> --with cuda --without docs`
-changes them (repeatable, also `--with=<part>`). The choice is kept with the
-stored version, so `warp upgrade` repeats it, and `warp info <pkg>` lists the
-parts with their state. A part may cover a file of `install_bins`: nothing is
-linked for it while the part is off.
-
 
 ```json
 "install_links": [
@@ -412,6 +395,23 @@ not exist yet. Existing accounts are never changed, and none are deleted on
 `remove`: files owned by the uid outlive the package. Names, paths and the
 comment are checked first; a supplementary group that does not exist is left
 out with a warning. Linux only, needs root.
+
+### Optional components
+
+A package may offer parts that not everyone wants: CUDA support on a machine
+without an NVIDIA card, documentation on a minimal system. The manifest lists them:
+
+    "components": [
+      {"name": "cuda", "paths": ["lib/cuda", "share/cuda"], "default": false},
+      {"name": "docs", "paths": ["share/doc"], "default": true}
+    ]
+
+`paths` are prefixes inside `files/`; a part that is off is never unpacked. The
+defaults apply on their own, and `warp install <pkg> --with cuda --without docs`
+changes them (repeatable, also `--with=<part>`). The choice is kept with the
+stored version, so `warp upgrade` repeats it, and `warp info <pkg>` lists the
+parts with their state. A part may cover a file of `install_bins`: nothing is
+linked for it while the part is off.
 
 ## Index format
 
